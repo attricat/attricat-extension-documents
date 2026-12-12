@@ -159,9 +159,7 @@ cargo run -p attricat-documents-core --example sample -- sample.pdf datasheet
 | Browser and API checks against a running Attricat | `e2e/verify.mjs` |
 
 The PDF writer is the SDK's [`attricat-pdf`](https://github.com/attricat/attricat-extension-sdk/tree/main/crates/attricat-pdf)
-crate. Until the SDK release that carries it is tagged, `server/core/Cargo.toml`
-builds against a sibling checkout at
-`../attricat-extension-sdk/tasks/pdf-crate`.
+crate, pinned to an SDK release tag in `server/core/Cargo.toml`.
 
 The template checks exist twice: `server/core/src/template.rs` decides, and
 `client/templates.ts` repeats them so the editor can point at a mistake while

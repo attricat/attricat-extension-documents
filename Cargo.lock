@@ -37,6 +37,7 @@ dependencies = [
 [[package]]
 name = "attricat-pdf"
 version = "0.1.0"
+source = "git+https://github.com/attricat/attricat-extension-sdk?tag=v0.1.5#685cd33e693c790e8105c0b80f2d2f2c490433ee"
 dependencies = [
  "miniz_oxide",
  "serde",
