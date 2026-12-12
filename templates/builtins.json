@@ -1,0 +1,16 @@
+[
+  {
+    "id": "summary",
+    "name": "Summary sheet",
+    "page_size": "a4",
+    "title": "{{ title }}",
+    "body": "{{ record.values }}"
+  },
+  {
+    "id": "datasheet",
+    "name": "Datasheet",
+    "page_size": "a4",
+    "title": "{{ title }}",
+    "body": "{{ description }}\n\n## Details\n\n| Field | Value |\n|---|---:|\n| SKU | {{ sku }} |\n| Price | {{ price }} |\n\n---\n\nRecord {{ record.id }}"
+  }
+]

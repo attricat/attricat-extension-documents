@@ -1,0 +1,218 @@
+{
+  "manifest_version": 1,
+  "name": "Documents",
+  "version": "0.1.0",
+  "description": "PDF documents from records: datasheets, summaries and lists generated from templates, one per record, as a ZIP archive or as one combined PDF.",
+  "icons": {
+    "48": "assets/icon-48.svg"
+  },
+  "attricat": {
+    "id": "attricat-documents",
+    "host_api": ">=1.4.0, <2.0.0"
+  },
+  "permissions": [
+    "attricat.read",
+    "attricat.annotations.write",
+    "artifacts.write",
+    "configuration.read",
+    "client.operations.start",
+    "client.operations.read",
+    "client.operations.cancel",
+    "client.action_dialog",
+    "client.record_action",
+    "client.explorer_row_action",
+    "client.explorer_bulk_action"
+  ],
+  "optional_permissions": [
+    "attricat.write",
+    "artifacts.read"
+  ],
+  "artifacts": [
+    {
+      "id": "server",
+      "kind": "server_wasm",
+      "path": "dist/server.wasm"
+    },
+    {
+      "id": "ui",
+      "kind": "client_native",
+      "path": "dist/ui.js",
+      "ui_kit": "^1.0"
+    }
+  ],
+  "configuration": {
+    "version": 1,
+    "schema": {
+      "type": "object",
+      "properties": {
+        "templates": {
+          "type": "array",
+          "maxItems": 12,
+          "description": "Document templates. While the list is empty, the built-in templates apply.",
+          "items": {
+            "type": "object",
+            "required": [
+              "id",
+              "name",
+              "body"
+            ],
+            "additionalProperties": false,
+            "properties": {
+              "id": {
+                "type": "string",
+                "pattern": "^[a-z0-9_-]{1,32}$"
+              },
+              "name": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 60
+              },
+              "title": {
+                "type": "string",
+                "maxLength": 200
+              },
+              "body": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 4000
+              },
+              "page_size": {
+                "type": "string",
+                "enum": [
+                  "a4",
+                  "letter"
+                ]
+              },
+              "attach_to": {
+                "type": "string",
+                "pattern": "^[a-z0-9_-]{1,64}$"
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "server": {
+    "operations": [
+      {
+        "id": "generate-documents",
+        "handler": "generate-documents",
+        "request_schema": {
+          "type": "object",
+          "required": [
+            "template",
+            "output"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "template": {
+              "type": "string",
+              "pattern": "^[a-z0-9_-]{1,32}$"
+            },
+            "output": {
+              "type": "string",
+              "enum": [
+                "individual",
+                "zip",
+                "combined"
+              ]
+            },
+            "locale": {
+              "type": "string",
+              "maxLength": 35
+            }
+          }
+        },
+        "max_request_bytes": 1024,
+        "max_checkpoint_bytes": 65536,
+        "interactive": {
+          "version": 1,
+          "max_selection": 50
+        }
+      }
+    ]
+  },
+  "ui": [
+    {
+      "id": "generate-dialog",
+      "version": 1,
+      "kind": "dialog",
+      "artifact": "ui",
+      "outlet": "action_dialog",
+      "title": "Generate documents",
+      "translations": {
+        "pl": {
+          "title": "Generuj dokumenty"
+        }
+      }
+    },
+    {
+      "id": "generate-record-document",
+      "version": 1,
+      "kind": "action",
+      "outlet": "record_action",
+      "view": "detail",
+      "title": "Generate document…",
+      "icon": "file",
+      "invoke": {
+        "dialog": "generate-dialog"
+      },
+      "translations": {
+        "pl": {
+          "title": "Generuj dokument…"
+        }
+      }
+    },
+    {
+      "id": "generate-row-document",
+      "version": 1,
+      "kind": "action",
+      "outlet": "explorer_row_action",
+      "view": "table",
+      "title": "Generate document…",
+      "icon": "file",
+      "invoke": {
+        "dialog": "generate-dialog"
+      },
+      "translations": {
+        "pl": {
+          "title": "Generuj dokument…"
+        }
+      }
+    },
+    {
+      "id": "generate-selection-documents",
+      "version": 1,
+      "kind": "action",
+      "outlet": "explorer_bulk_action",
+      "view": "table",
+      "title": "Generate documents…",
+      "icon": "file",
+      "invoke": {
+        "dialog": "generate-dialog"
+      },
+      "when": {
+        "max_records": 50
+      },
+      "translations": {
+        "pl": {
+          "title": "Generuj dokumenty…"
+        }
+      }
+    },
+    {
+      "id": "templates",
+      "version": 1,
+      "kind": "panel",
+      "artifact": "ui",
+      "outlet": "extension_configuration",
+      "title": "Templates",
+      "translations": {
+        "pl": {
+          "title": "Szablony"
+        }
+      }
+    }
+  ]
+}
