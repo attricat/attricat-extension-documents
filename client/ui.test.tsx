@@ -1,11 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import { renderContribution } from '@attricat/extension/testing';
 import { GenerateDialog, poll } from './GenerateDialog';
-import { Templates } from './TemplateEditor';
 import type { Run } from './attricat';
 import { textsFor } from './i18n';
+import { deleteTemplate, keyOf, loadLibrary, saveTemplate, type Storage } from './library';
 import manifest from '../manifest.json';
-import { builtins, codesOf, freshId, problemOf, templatesOf, type Template } from './templates';
+import { builtins, codesOf, freshId, problemOf, type Template } from './templates';
 
 // A running run is looked at again quickly in tests.
 poll.delayMs = 10;
@@ -36,10 +36,44 @@ const finished: Run = {
   ],
 };
 
-/* A host that starts runs and answers with the given states in turn. */
-const host = (states: Run[]) => {
+/* Storage as the host keeps it: values with revisions, and `set` and
+ * `delete` refused when `expected_revision` is not the current one. */
+const fakeStorage = (initial: Template[] = []) => {
+  const entries = new Map<string, { value: unknown; revision: number }>();
+  for (const template of initial) entries.set(keyOf(template.id), { value: template, revision: 1 });
+  const storage = {
+    entries,
+    get: async ({ key }: { key: string }) => entries.get(key) ?? null,
+    set: async ({ key, value, expected_revision }: { key: string; value: unknown; expected_revision?: number }) => {
+      const current = entries.get(key);
+      if (expected_revision !== undefined && current?.revision !== expected_revision) throw new Error('Request denied');
+      const revision = (current?.revision ?? 0) + 1;
+      entries.set(key, { value: structuredClone(value), revision });
+      return { revision };
+    },
+    delete: async ({ key, expected_revision }: { key: string; expected_revision?: number }) => {
+      if (expected_revision !== undefined && entries.get(key)?.revision !== expected_revision) throw new Error('Request denied');
+      entries.delete(key);
+      return null;
+    },
+    list: async ({ prefix = '' }: { prefix?: string } = {}) => ({
+      entries: [...entries]
+        .filter(([key]) => key.startsWith(prefix))
+        .sort(([a], [b]) => a.localeCompare(b))
+        .map(([key, entry]) => ({ key, ...entry })),
+      cursor: null,
+    }),
+  };
+  return storage;
+};
+
+/* A host that keeps `saved` templates, starts runs and answers with the
+ * given states in turn. */
+const host = (states: Run[], saved: Template[] = own) => {
   let reads = 0;
+  const storage = fakeStorage(saved);
   return {
+    'storage.list': storage.list,
     'operations.start': () => ({ run_id: 'run-1' }),
     'operations.get': () => states[Math.min(reads++, states.length - 1)],
     'operations.cancel': () => null,
@@ -49,16 +83,24 @@ const host = (states: Run[]) => {
 
 const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
+const ids = (storage: ReturnType<typeof fakeStorage>) => [...storage.entries.keys()].sort();
+
 describe('generate dialog', () => {
   it('starts a run for the chosen template and output, then offers its files', async () => {
     const view = await renderContribution(GenerateDialog, {
       context: actionContext(3),
-      configuration: { templates: own },
       broker: host([{ id: 'run-1', status: 'running', can_cancel: true, progress: { completed: 1, total: 3 } }, finished]),
     });
+    await view.settle();
     view.getByText('Generates PDF documents from 3 records.');
     expect(view.queryAllByText('Each document is also saved to the record’s “datasheet” field.')).toEqual([]);
-    expect(view.getByLabel('Template').props.value).toBe('offer');
+    // Saved templates are offered by name.
+    expect(view.getByLabel('Template').props.options).toEqual([
+      { value: 'label', label: 'Label' },
+      { value: 'offer', label: 'Offer' },
+    ]);
+    expect(view.getByLabel('Template').props.value).toBe('label');
+    await view.fire(view.getByLabel('Template'), 'change', { value: 'offer' });
     await view.fire(view.getByLabel('Template'), 'change', { value: 'label' });
     await view.fire(view.getByLabel('Output'), 'change', { value: 'zip' });
     await view.fire(view.getByText('Generate'), 'press');
@@ -96,13 +138,14 @@ describe('generate dialog', () => {
   it('offers the built-in templates and no output choice for one record', async () => {
     const view = await renderContribution(GenerateDialog, {
       context: actionContext(1),
-      configuration: {},
-      broker: host([finished]),
+      broker: host([finished], []),
     });
+    await view.settle();
     view.getByText('Generates a PDF document from this record.');
     expect(view.getByLabel('Template').props.options).toEqual(
       builtins.map((template) => ({ value: template.id, label: template.name })),
     );
+    expect(view.getByLabel('Template').props.value).toBe(builtins[0].id);
     expect(view.queryAllByText('Output')).toEqual([]);
     await view.fire(view.getByText('Generate'), 'press');
     await view.settle();
@@ -110,13 +153,24 @@ describe('generate dialog', () => {
     expect(started?.payload).toMatchObject({ input: { template: builtins[0].id, output: 'individual' } });
   });
 
+  it('says so when the templates cannot be read', async () => {
+    const view = await renderContribution(GenerateDialog, {
+      context: actionContext(1),
+      broker: { 'storage.list': () => Promise.reject(new Error('Request denied')) },
+    });
+    await view.settle();
+    view.getByText('The templates could not be loaded. Close the dialog and try again.');
+    expect(view.getByText('Generate').props.disabled).toBe(true);
+  });
+
   it('says where documents are saved, and when they are not', async () => {
     const saving = [{ ...own[0], attach_to: 'datasheet' }, own[1]];
     const view = await renderContribution(GenerateDialog, {
       context: actionContext(3),
-      configuration: { templates: saving },
-      broker: host([finished]),
+      broker: host([finished], saving),
     });
+    await view.settle();
+    await view.fire(view.getByLabel('Template'), 'change', { value: 'offer' });
     view.getByText('Each document is also saved to the record’s “datasheet” field.');
     await view.fire(view.getByLabel('Output'), 'change', { value: 'combined' });
     view.getByText('Documents are saved to the “datasheet” field only when each record gets a separate PDF.');
@@ -129,9 +183,9 @@ describe('generate dialog', () => {
     const running: Run = { id: 'run-1', status: 'running', can_cancel: true, progress: { completed: 0, total: 3 } };
     const view = await renderContribution(GenerateDialog, {
       context: actionContext(3),
-      configuration: { templates: own },
       broker: host([running, running, { id: 'run-1', status: 'cancelled' }]),
     });
+    await view.settle();
     await view.fire(view.getByText('Generate'), 'press');
     await view.settle();
     view.getByText('Generating');
@@ -148,10 +202,10 @@ describe('generate dialog', () => {
     let attempts = 0;
     const view = await renderContribution(GenerateDialog, {
       context: actionContext(2),
-      configuration: { templates: own },
       locale: 'pl',
       formatLocale: 'en-GB',
       broker: {
+        'storage.list': fakeStorage(own).list,
         'operations.start': () => {
           attempts += 1;
           if (attempts === 1) throw new Error('refused');
@@ -160,6 +214,7 @@ describe('generate dialog', () => {
         'operations.get': () => finished,
       },
     });
+    await view.settle();
     await view.fire(view.getByText('Generuj'), 'press');
     await view.settle();
     view.getByText('Nie udało się rozpocząć generowania. Spróbuj ponownie.');
@@ -177,94 +232,58 @@ describe('generate dialog', () => {
   });
 });
 
-describe('template editor', () => {
-  const editorContext = (configuration: unknown) => ({
-    context_version: 1 as const,
-    configuration,
-    schema: null,
-    read_only: false,
-    errors: [],
+describe('template library', () => {
+  const asStorage = (storage: ReturnType<typeof fakeStorage>) => storage as unknown as Storage;
+
+  it('reads saved templates, or else the built-in ones', async () => {
+    const saved = await loadLibrary(asStorage(fakeStorage(own)));
+    expect(saved.source).toBe('saved');
+    expect(saved.entries.map((entry) => [entry.template.id, entry.revision])).toEqual([
+      ['label', 1],
+      ['offer', 1],
+    ]);
+    const builtin = await loadLibrary(asStorage(fakeStorage()));
+    expect(builtin.source).toBe('builtin');
+    expect(builtin.entries.map((entry) => entry.template)).toEqual(builtins);
   });
 
-  it('shows the built-in templates until some are saved, and saves the whole list on an edit', async () => {
-    const view = await renderContribution(Templates, { context: editorContext({ other: 1 }) });
-    view.getByText('These are the built-in templates. They apply until you save templates of your own.');
-    expect(view.getByLabel('Name').props.value).toBe(builtins[0].name);
-    await view.fire(view.getByLabel('Name'), 'change', { value: 'Karta' });
-    expect(view.configurationProposals().at(-1)).toEqual({
-      other: 1,
-      templates: [{ ...builtins[0], name: 'Karta' }, ...builtins.slice(1)],
-    });
-    expect(view.warnings()).toEqual([]);
+  it('keeps the templates that applied when the first one is saved', async () => {
+    const storage = fakeStorage();
+    const library = await loadLibrary(asStorage(storage));
+    const edited = { ...builtins[1], name: 'Karta' };
+    await saveTemplate(asStorage(storage), library, builtins[1].id, edited);
+    expect(ids(storage)).toEqual(builtins.map((template) => keyOf(template.id)).sort());
+    expect(storage.entries.get(keyOf(edited.id))?.value).toEqual(edited);
   });
 
-  it('edits the selected template and names what it reads', async () => {
-    const view = await renderContribution(Templates, { context: editorContext({ templates: own }) });
-    await view.fire(view.getByLabel('Template to edit'), 'change', { value: 'label' });
-    expect(view.getByLabel('Body').props.value).toBe('{{ sku }}');
-    expect(view.getByLabel('Body').props.helperText).toBe('Reads: sku');
-    expect(view.getByLabel('Page size').props.value).toBe('letter');
-    await view.fire(view.getByLabel('Body'), 'change', { value: '{{ sku }} {{ ean }}' });
-    expect(view.configurationProposals().at(-1)).toEqual({
-      templates: [own[0], { ...own[1], body: '{{ sku }} {{ ean }}' }],
-    });
+  it('saves a new template, renames one, and refuses to overwrite a newer edit', async () => {
+    const storage = fakeStorage(own);
+    let library = await loadLibrary(asStorage(storage));
+    const fresh = { id: 'sheet', name: 'Sheet', title: '', body: 'x', page_size: 'a4' as const };
+    await saveTemplate(asStorage(storage), library, null, fresh);
+    library = await loadLibrary(asStorage(storage));
+    await saveTemplate(asStorage(storage), library, 'sheet', { ...fresh, id: 'renamed' });
+    expect(ids(storage)).toEqual(['template/label', 'template/offer', 'template/renamed']);
+
+    library = await loadLibrary(asStorage(storage));
+    // Someone else saves the offer after this library was read.
+    await storage.set({ key: keyOf('offer'), value: { ...own[0], name: 'Theirs' } });
+    await expect(saveTemplate(asStorage(storage), library, 'offer', { ...own[0], name: 'Mine' })).rejects.toThrow();
+    expect((storage.entries.get(keyOf('offer'))?.value as Template).name).toBe('Theirs');
+    await expect(deleteTemplate(asStorage(storage), library, 'offer')).rejects.toThrow();
   });
 
-  it('points at a mark that is not an attribute code', async () => {
-    const broken = [{ ...own[0], body: 'Price: {{ Price Net }}' }];
-    const view = await renderContribution(Templates, { context: editorContext({ templates: broken }) });
-    expect(view.getByLabel('Body').props.error).toBe('{{ Price Net }} in the body is not an attribute code.');
-    expect(view.getByLabel('Title').props.error).toBeUndefined();
-  });
-
-  it('sets and clears the file field documents are saved to', async () => {
-    const view = await renderContribution(Templates, { context: editorContext({ templates: own }) });
-    const field = view.getByLabel('Save to file field');
-    expect(field.props.value).toBe('');
-    await view.fire(field, 'change', { value: ' datasheet ' });
-    expect(view.configurationProposals().at(-1)).toEqual({ templates: [{ ...own[0], attach_to: 'datasheet' }, own[1]] });
-    const saving = await renderContribution(Templates, {
-      context: editorContext({ templates: [{ ...own[0], attach_to: 'Data Sheet' }] }),
-    });
-    expect(saving.getByLabel('Save to file field').props.error).toBe(
-      'Enter a file field’s code: lowercase letters, digits, - or _.',
-    );
-    await saving.fire(saving.getByLabel('Save to file field'), 'change', { value: '' });
-    const cleared = saving.configurationProposals().at(-1) as { templates: object[] };
-    expect('attach_to' in cleared.templates[0]).toBe(false);
-  });
-
-  it('adds, deletes and restores templates', async () => {
-    const view = await renderContribution(Templates, { context: editorContext({ templates: own }) });
-    await view.fire(view.getByText('Add template'), 'press');
-    expect(view.configurationProposals().at(-1)).toEqual({
-      templates: [
-        ...own,
-        { id: 'template', name: 'New template', title: '', body: '{{ record.values }}', page_size: 'a4' },
-      ],
-    });
-    await view.fire(view.getByText('Delete template'), 'press');
-    await view.fire(view.getByText('Restore built-in templates'), 'press');
-    expect(view.configurationProposals().at(-1)).toEqual({});
-  });
-
-  it('is in Polish for a Polish viewer and read-only when asked', async () => {
-    const view = await renderContribution(Templates, {
-      context: { ...editorContext({ templates: own }), read_only: true },
-      locale: 'pl',
-    });
-    expect(view.getByLabel('Treść').props.disabled).toBe(true);
-    expect(view.getByText('Dodaj szablon').props.disabled).toBe(true);
+  it('deletes a saved template, and deleting one that applies saves the rest', async () => {
+    const storage = fakeStorage(own);
+    await deleteTemplate(asStorage(storage), await loadLibrary(asStorage(storage)), 'label');
+    expect(ids(storage)).toEqual(['template/offer']);
+    const fresh = fakeStorage();
+    await deleteTemplate(asStorage(fresh), await loadLibrary(asStorage(fresh)), builtins[0].id);
+    expect(ids(fresh)).toEqual(builtins.slice(1).map((template) => keyOf(template.id)));
   });
 });
 
 describe('templates', () => {
-  it('uses saved templates, or the built-in ones', () => {
-    expect(templatesOf(null)).toBe(builtins);
-    expect(templatesOf({ templates: [] })).toBe(builtins);
-    expect(templatesOf({ templates: own })).toBe(own);
-  });
-
   it('finds the first problem of a template', () => {
     const template = own[0];
     expect(problemOf(template)).toBeNull();
@@ -292,18 +311,24 @@ describe('templates', () => {
     expect(freshId([{ ...own[0], id: 'template' }, { ...own[0], id: 'template-2' }])).toBe('template-3');
   });
 
-  it('agrees with the manifest about what a configuration may hold', () => {
-    const items = manifest.configuration.schema.properties.templates.items;
+  it('agrees with the manifest', () => {
+    const templatePattern = new RegExp(manifest.server.operations[0].request_schema.properties.template.pattern);
     for (const template of builtins) {
       expect(problemOf(template)).toBeNull();
-      expect(Object.keys(template).every((key) => key in items.properties)).toBe(true);
-      expect(new RegExp(items.properties.id.pattern).test(template.id)).toBe(true);
+      expect(templatePattern.test(template.id)).toBe(true);
     }
-    expect('attach_to' in items.properties).toBe(true);
+    expect('configuration' in manifest).toBe(false);
     expect(manifest.optional_permissions).toEqual(['attricat.write', 'artifacts.read']);
-    const ids = manifest.ui.map((contribution) => contribution.id);
+    const ids = manifest.ui.map((contribution) => contribution.id as string);
     expect(ids).toContain('generate-dialog');
-    expect(ids).toContain('templates');
+    // The Templates application: a page and its sidebar link, drawn by the
+    // frame artifact; templates are kept in the extension's storage.
+    const route = manifest.ui.find((contribution) => contribution.id === 'templates');
+    expect(route).toMatchObject({ kind: 'route', artifact: 'app' });
+    expect(manifest.ui.find((contribution) => contribution.kind === 'navigation')).toMatchObject({ route: 'templates' });
+    expect(manifest.artifacts.find((artifact) => artifact.id === 'app')).toMatchObject({ kind: 'client_frame' });
+    expect(manifest.permissions).toContain('storage.extension');
+    expect(manifest.ui.some((contribution) => contribution.outlet === 'extension_configuration')).toBe(false);
   });
 });
 
@@ -313,7 +338,6 @@ describe('translations', () => {
     const polish = textsFor('pl-PL');
     expect(Object.keys(polish).sort()).toEqual(Object.keys(english).sort());
     expect(Object.keys(polish.status).sort()).toEqual(Object.keys(english.status).sort());
-    expect(polish.syntax).toHaveLength(english.syntax.length);
     expect(polish.records(1)).toBe('1 rekord');
     expect(polish.records(3)).toBe('3 rekordy');
     expect(polish.records(5)).toBe('5 rekordów');

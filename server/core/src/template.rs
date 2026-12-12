@@ -10,9 +10,10 @@
 //! {{ record.values }}  on a line of its own: every saved value, as a table
 //! ```
 //!
-//! Templates are part of the installation's configuration, so a run renders
-//! the templates as they were when it started. Until an administrator saves
-//! templates of their own, the built-in ones apply.
+//! Templates are written in the extension's Templates application, which
+//! keeps each one in the extension's storage under [`storage_key`]. A run
+//! pins its template when it starts, so it renders the template as it was
+//! then. Until a template is saved there, the built-in ones apply.
 
 use std::collections::BTreeSet;
 
@@ -56,10 +57,12 @@ pub struct Template {
     pub attach_to: Option<String>,
 }
 
-#[derive(Deserialize)]
-struct Configuration {
-    #[serde(default)]
-    templates: Vec<Template>,
+/// The storage keys of saved templates start with this.
+pub const STORAGE_PREFIX: &str = "template/";
+
+/// The storage key a template is saved under.
+pub fn storage_key(id: &str) -> String {
+    format!("{STORAGE_PREFIX}{id}")
 }
 
 /// The templates every installation starts with.
@@ -68,20 +71,22 @@ pub fn builtins() -> Vec<Template> {
         .expect("the built-in templates parse")
 }
 
-/// The templates of an installation's configuration, or the built-in ones
-/// when it has none.
-pub fn from_configuration(configuration: &str) -> Result<Vec<Template>, String> {
-    let configuration = match configuration.trim() {
-        "" | "null" => "{}",
-        configuration => configuration,
-    };
-    let Configuration { templates } = serde_json::from_str(configuration)
-        .map_err(|_| "The extension's configuration is not valid.".to_owned())?;
-    Ok(if templates.is_empty() {
-        builtins()
-    } else {
-        templates
-    })
+/// The template a run with the ID `id` uses: the saved one, when any
+/// template is saved; otherwise a built-in one. `saved` is the template
+/// stored under the ID's key, and `any_saved` whether storage holds
+/// templates at all. The template is validated.
+pub fn resolve(id: &str, saved: Option<Template>, any_saved: bool) -> Result<Template, String> {
+    let template = match saved {
+        Some(template) => Some(template),
+        None if any_saved => None,
+        None => builtins().into_iter().find(|template| template.id == id),
+    }
+    .filter(|template| template.id == id)
+    .ok_or_else(|| format!("The template \"{id}\" no longer exists."))?;
+    template
+        .validate()
+        .map_err(|error| format!("The template \"{}\" cannot be used. {error}", template.name))?;
+    Ok(template)
 }
 
 /// One piece of parsed template text.
@@ -483,18 +488,40 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_configuration_without_templates_uses_the_builtins() {
-        for configuration in ["", "null", "{}", r#"{"templates":[]}"#] {
-            assert_eq!(from_configuration(configuration).unwrap(), builtins());
-        }
-        let own =
-            from_configuration(r#"{"templates":[{"id":"a","name":"A","body":"x"}],"other":true}"#)
-                .unwrap();
-        assert_eq!(own.len(), 1);
-        assert_eq!(own[0].page_size, PageFormat::A4);
-        assert_eq!(own[0].title, "");
-        assert_eq!(own[0].attach_to, None);
-        assert!(from_configuration("[1]").is_err());
+    fn a_body_as_the_templates_application_writes_it_renders() {
+        // Blocks apart by blank lines, a paragraph's lines kept together,
+        // alignment on a header row (client/app/document.ts).
+        let body = "# Prices\n\nItem code: {{ sku }}\nChecked by {{ approver }}\n\n---\n\n| Net | Gross |\n|---|---:|\n| {{ price_net }} | {{ price_gross }} |\n\n{{ record.values }}";
+        let template = template("Offer for {{ title }}", body);
+        template.validate().unwrap();
+        let blocks = blocks(body).unwrap();
+        assert!(matches!(&blocks[0], Block::Heading { level: 1, .. }));
+        assert!(matches!(&blocks[2], Block::Paragraph(lines) if lines.len() == 2));
+        assert!(matches!(&blocks[4], Block::Rule));
+        assert!(matches!(
+            &blocks[6],
+            Block::Table { header: Some(_), aligns, rows }
+                if aligns == &[CellAlign::Left, CellAlign::Right] && rows.len() == 1
+        ));
+        assert!(matches!(blocks.last(), Some(Block::AllValues)));
+    }
+
+    #[test]
+    fn a_saved_template_wins_over_the_builtins() {
+        let mut saved = template("", "{{ price }}");
+        saved.id = "offer".into();
+        assert_eq!(resolve("offer", Some(saved.clone()), true).unwrap(), saved);
+        // Once anything is saved, the built-ins no longer apply.
+        assert!(resolve("summary", None, true).is_err());
+        // Before that, they do.
+        assert_eq!(resolve("summary", None, false).unwrap().id, "summary");
+        assert!(resolve("offer", None, false).is_err());
+        // A stored template answers only to its own ID, and must be valid.
+        assert!(resolve("other", Some(saved.clone()), true).is_err());
+        saved.body = "{{ Not A Code }}".into();
+        let error = resolve("offer", Some(saved), true).unwrap_err();
+        assert!(error.contains("cannot be used"), "{error}");
+        assert_eq!(storage_key("offer"), "template/offer");
     }
 
     #[test]

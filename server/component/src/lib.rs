@@ -3,7 +3,8 @@
 //! One component on the `attricat:host@1.4.0` ABI (`command-extension`
 //! world). Its work is the `generate-documents` operation ([`operation`]),
 //! started for a record or an Explorer selection from the extension's
-//! dialog. Templates, their marks and the PDF layout are the
+//! dialog. Templates are saved in the extension's storage by its Templates
+//! application. Templates, their marks and the PDF layout are the
 //! host-independent `attricat-documents-core` crate.
 //!
 //! The world also exports an event handler, commands and a webhook
@@ -56,11 +57,13 @@ impl exports::attricat::host::deferrable_operations::Guest for Extension {
         Ok(())
     }
 
-    fn finish(_request: OperationRequest) -> Result<(), String> {
+    fn finish(request: OperationRequest) -> Result<(), String> {
+        operation::release(&request);
         Ok(())
     }
 
-    fn cancel(_request: OperationRequest) -> Result<(), String> {
+    fn cancel(request: OperationRequest) -> Result<(), String> {
+        operation::release(&request);
         Ok(())
     }
 }

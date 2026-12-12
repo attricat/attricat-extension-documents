@@ -8,9 +8,10 @@
 // replaces the installed release with that archive, grants what the manifest
 // asks for and enables it; without it, the extension must already be enabled.
 //
-// The script saves a template of its own, creates a uniquely named blueprint
-// and a record, generates the record's document from the record page in a
-// real browser, and checks the file and what the run left on the record.
+// The script writes a template of its own in the Document templates
+// application, creates a uniquely named blueprint and a record, generates the
+// record's document from the record page in a real browser, and checks the
+// file and what the run left on the record.
 
 import { readFileSync } from 'node:fs';
 import { chromium } from '@playwright/test';
@@ -72,18 +73,16 @@ if (process.env.ATTRICAT_ARCHIVE) {
 const installation = (await api('GET', `/extensions/${EXTENSION}`)).installation;
 check('extension is enabled', installation.state === 'enabled', installation.state);
 
-// The dialog offers the first template first, so the run below uses it.
+// The dialog offers templates by name, the first one first: this name sorts
+// before the built-in ones, so the run below uses it.
 const template = {
   id: 'e2e-sheet',
-  name: `E2E sheet ${suffix}`,
+  name: `A-e2e sheet ${suffix}`,
   title: '{{ title }}',
   body: '# Zażółć gęślą jaźń\n\n| Field | Value |\n|---|---:|\n| Price | {{ price }} |\n| Colour | {{ colour }} |\n\n{{ record.values }}',
   page_size: 'a4',
   attach_to: 'datasheet',
 };
-await step('configuration: a template is saved', async () => {
-  await api('PUT', `/extensions/${EXTENSION}/configure`, { configuration: { templates: [template] } });
-});
 
 // ---------------------------------------------------------------- fixtures --
 const blueprintCode = `documents_e2e_${suffix}`;
@@ -142,6 +141,40 @@ await browserContext.addCookies([
 const page = await browserContext.newPage();
 
 try {
+  await step('templates application: a template is written and saved', async () => {
+    await page.goto(`${WEB}/extensions/${EXTENSION}/templates`);
+    const app = page.frameLocator('iframe[sandbox]').first();
+    await app.getByRole('heading', { name: 'Document templates' }).waitFor({ timeout: 90_000 });
+    // Templates an earlier run left behind go first.
+    const leftover = app.getByRole('button', { name: /^A-e2e sheet/ });
+    while ((await leftover.count()) > 0) {
+      await leftover.first().click();
+      await app.getByRole('button', { name: 'Delete', exact: true }).first().click();
+      await app.getByRole('alertdialog').getByRole('button', { name: 'Delete' }).click();
+      await app.getByText('Deleted.').waitFor();
+    }
+    await app.getByRole('button', { name: 'New template' }).click();
+    await app.getByLabel('Name', { exact: true }).fill(template.name);
+    await app.getByLabel('ID', { exact: true }).fill(template.id);
+    await app.getByLabel('Save to file field', { exact: true }).fill(template.attach_to);
+    await app.getByRole('textbox', { name: 'Title' }).click();
+    await page.keyboard.type('{{ title }}');
+    await app.getByRole('textbox', { name: 'Body' }).click();
+    await page.keyboard.type('# Zażółć gęślą jaźń');
+    await page.keyboard.press('Enter');
+    await app.getByRole('button', { name: 'Table' }).click();
+    for (const [index, cell] of ['Field', 'Value', 'Price', '{{ price }}', 'Colour', '{{ colour }}'].entries()) {
+      if (index > 0) await page.keyboard.press('Tab');
+      await page.keyboard.type(cell);
+    }
+    await app.getByRole('button', { name: 'Align right' }).click();
+    await app.locator('.editor-body > p').last().click();
+    await app.getByRole('button', { name: 'All values' }).click();
+    if (shots) await page.screenshot({ path: `${shots}/templates.png`, fullPage: true });
+    await app.getByRole('button', { name: 'Save', exact: true }).click();
+    await app.getByText('Saved.').waitFor({ timeout: 30_000 });
+  });
+
   await step('record action: the dialog generates the record’s document', async () => {
     await page.goto(`${WEB}/records/${record}`);
     await page.getByRole('button', { name: 'Generate document…' }).click({ timeout: 90_000 });

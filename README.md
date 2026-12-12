@@ -1,21 +1,11 @@
 # Documents for Attricat
 
-PDF documents from records. Write a template once, then generate a
+PDF documents from records. Write a template once in the **Document
+templates** application, as the page it should print, then generate a
 datasheet, a summary or a price sheet for one record or for a selection:
 a PDF per record, a ZIP archive of them, or one combined PDF.
 
-```text
-{{ description }}
-
-## Details
-
-| Field | Value |
-|---|---:|
-| SKU | {{ sku }} |
-| Price | {{ price }} |
-```
-
-Each `{{ attribute_code }}` is replaced with the record's saved value in the
+Wherever a template has a field, the record's saved value is printed, in the
 context the documents are generated in. Text in any language the bundled
 IBM Plex fonts cover (Latin including Central European, Cyrillic, Greek)
 prints correctly and can be copied and searched. The interface is in English
@@ -36,7 +26,7 @@ requests.
 | `attricat.read` | Read the values of the records a person selected. A run is also limited to what that person may read. |
 | `attricat.annotations.write` | Tag each record a document was generated for, and note which document. |
 | `artifacts.write` | Store the generated files. |
-| `configuration.read` | Read the templates. |
+| `storage.extension` | Keep the templates the Document templates application saves. |
 | `client.operations.start`, `client.operations.read`, `client.operations.cancel` | Start a run from the dialog, follow it, download its files and cancel it. |
 | `client.action_dialog`, `client.record_action`, `client.explorer_row_action`, `client.explorer_bulk_action` | Show the actions and the dialog. |
 | `attricat.write`, `artifacts.read` (optional) | Save each generated document to a file field of its record. Grant them only if a template does that. |
@@ -64,22 +54,44 @@ files stay under **Profile → Extension runs** for 30 days.
 
 ## Templates
 
-Templates are the extension's configuration: an administrator edits them on
-the extension's **Configuration** tab, as a form or as JSON. Until templates
-are saved there, the built-in **Summary sheet** (every saved value) and
-**Datasheet** apply. An installation has up to 12 templates. A run uses the
-templates as they were when it started.
+Templates are written in the **Document templates** application. Attricat
+links it in the sidebar, in the extension group; a workspace administrator
+can promote it into the main navigation. It lists the templates on the left
+and shows the one being edited as the page it prints:
 
-A template has a name, an ID (used in file names: `datasheet-1.pdf`,
-`datasheet.zip`), a page size (A4 or Letter), a one-line title and a body.
+- Type text, and choose **Heading** or **Subheading** for a section title.
+  `# ` and `## ` at the start of a line do the same, and `---` draws a line.
+  Enter starts a new paragraph, Shift+Enter a new line in the same one.
+- **Insert field** prints a record's value: type its attribute code, or pick
+  one that other templates use, **Record ID** or **Fingerprint**. Typing
+  `{{ price }}` in the text inserts the field too.
+- **Table** adds a table with a header row. Tab moves to the next cell and
+  adds a row at the end; the table tools add and remove rows and columns and
+  align a column. Columns can be aligned when the table has a header row.
+- **All values** prints every saved value of the record as a table.
+
+A template also has a name, an ID (used in file names: `datasheet-1.pdf`,
+`datasheet.zip`), a page size (A4 or Letter) and a one-line title, which can
+hold fields too. An installation has up to 12 templates.
+
+Anyone who can read records can open the application. Saving or deleting a
+template needs permission to edit records across the workspace, because
+Attricat lets only such people change an extension's storage. If someone
+else saved the same template meanwhile, saving fails instead of overwriting
+their version; reload to see it.
+
+Until a template is saved, the built-in **Summary sheet** (every saved
+value) and **Datasheet** apply. Saving the first template keeps the ones that
+applied, and deleting the last one brings the built-in ones back. A run uses
+its template as it was when the run started.
 
 ### Keep the document on the record
 
-A template can name a file field (**Save to file field**, `attach_to` in
-JSON). When separate PDFs are generated, each record's document is then also
-saved to that field of the record, in the context the run was started in,
-named after the document's title. A field that holds one file gets the new
-document in place of the old one; a field that holds several gets it added.
+A template can name a file field (**Save to file field**). When separate
+PDFs are generated, each record's document is then also saved to that field
+of the record, in the context the run was started in, named after the
+document's title. A field that holds one file gets the new document in place
+of the old one; a field that holds several gets it added.
 Generating an unchanged document again adds nothing.
 
 This needs Attricat 1.42.0 or newer, the two optional permissions above, a
@@ -87,6 +99,12 @@ field that accepts PDF files, and a person who may edit the record: the file
 is saved as them. A document that cannot be saved is still generated and
 downloadable; the record counts as failed, with the reason on the run page
 and in `report.json`. ZIP and combined output save nothing to records.
+
+### The template text
+
+The application saves each template as text, and shows that text as the page
+it prints; the toolbar writes it for you. The tables below describe that
+text.
 
 | In the title or body | Prints |
 | --- | --- |
@@ -154,7 +172,8 @@ cargo run -p attricat-documents-core --example sample -- sample.pdf datasheet
 | --- | --- |
 | Templates, marks, value formatting, PDF layout and the ZIP writer: host-independent, tested natively | `server/core` |
 | The `generate-documents` operation on `attricat:host@1.4.0` | `server/component` |
-| The generate dialog and the template editor (native UI), with their texts in English and Polish | `client` |
+| The generate dialog (native UI), where templates are kept, and the texts in English and Polish | `client` |
+| The Document templates application (Frame UI, Preact and ProseMirror): the editor's schema and its conversion to and from template text are in `document.ts` | `client/app` |
 | The built-in templates, read by both the server and the UI | `templates/builtins.json` |
 | Browser and API checks against a running Attricat | `e2e/verify.mjs` |
 
@@ -163,7 +182,13 @@ crate, pinned to an SDK release tag in `server/core/Cargo.toml`.
 
 The template checks exist twice: `server/core/src/template.rs` decides, and
 `client/templates.ts` repeats them so the editor can point at a mistake while
-someone types. Change them together.
+someone types. Likewise, `client/app/document.ts` reads and writes the text
+the way `template::blocks` parses it, and `client/library.ts` picks templates
+the way `template::resolve` does. Change them together.
+
+`pnpm run build` builds both client bundles: `dist/ui.js`, the native
+Worker, and `dist/app.js`, the application's frame module
+(`vite.app.config.ts`).
 
 ### Test against a running Attricat
 
@@ -172,7 +197,7 @@ signed-in owner's session file:
 
 ```sh
 ATTRICAT_URL=http://127.0.0.1:<web-port> ATTRICAT_SESSION_FILE=.session \
-  ATTRICAT_ARCHIVE=dist/attricat-documents-0.1.0.tar.zst just e2e
+  ATTRICAT_ARCHIVE=dist/attricat-documents-0.2.0.tar.zst just e2e
 ```
 
 ## License

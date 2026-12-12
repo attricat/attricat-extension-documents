@@ -1,12 +1,13 @@
 /* action_dialog: starts the `generate-documents` run for the records the
  * action captured, follows it, and offers its files. Attricat draws the
  * dialog's title and close control; closing never cancels a started run. */
-import { useAttricat, useConfiguration, useOutletContext, type ActionContext } from '@attricat/extension';
+import { useAttricat, useOutletContext, type ActionContext } from '@attricat/extension';
 import { Badge, Button, Select, Stack, Text } from '@attricat/ui-kit';
 import { useEffect, useRef, useState } from 'preact/hooks';
 import { isActive, newIdempotencyKey, operationId, type Output, type Run } from './attricat';
 import { useTexts } from './i18n';
-import { templatesOf, type Configuration } from './templates';
+import { loadLibrary } from './library';
+import type { Template } from './templates';
 
 /* How often a running run is looked at again; tests shorten it. */
 export const poll = { delayMs: 2000 };
@@ -26,12 +27,29 @@ const statusTone = (status: string) => {
 export const GenerateDialog = () => {
   const context = useOutletContext<ActionContext>();
   const attricat = useAttricat();
-  const configuration = useConfiguration<Configuration | null>();
   const { texts, locale, formatLocale } = useTexts();
-  const templates = templatesOf(configuration);
   const count = context.record_ids?.length ?? 0;
 
-  const [templateId, setTemplateId] = useState<string | null>(templates[0]?.id ?? null);
+  // The templates the Templates application saved, or the ones that apply
+  // until it has saved any.
+  const [templates, setTemplates] = useState<Template[] | null>(null);
+  const [loadFailed, setLoadFailed] = useState(false);
+  const [templateId, setTemplateId] = useState<string | null>(null);
+  useEffect(() => {
+    let current = true;
+    loadLibrary(attricat.storage).then(
+      (library) => {
+        if (!current) return;
+        const loaded = library.entries.map((entry) => entry.template);
+        setTemplates(loaded);
+        setTemplateId((chosen) => (chosen && loaded.some((item) => item.id === chosen) ? chosen : (loaded[0]?.id ?? null)));
+      },
+      () => current && setLoadFailed(true),
+    );
+    return () => {
+      current = false;
+    };
+  }, []);
   const [output, setOutput] = useState<Output>('individual');
   const [phase, setPhase] = useState<Phase>({ state: 'idle' });
   // One key per request: a retry of the same request finds the same run,
@@ -99,7 +117,7 @@ export const GenerateDialog = () => {
     }
   };
 
-  const attachTo = templates.find((item) => item.id === templateId)?.attach_to;
+  const attachTo = templates?.find((item) => item.id === templateId)?.attach_to;
   const separate = count <= 1 || output === 'individual';
   const outcome = run?.progress?.outcome;
   const files = run?.status === 'completed' && !run.outputs_expired ? (run.artifacts ?? []) : [];
@@ -107,14 +125,15 @@ export const GenerateDialog = () => {
   return (
     <Stack gap="md">
       <Text tone="muted">{texts.dialogIntro(count)}</Text>
+      {loadFailed && <Text tone="error">{texts.templatesFailed}</Text>}
       <Select
-        disabled={busy}
+        disabled={busy || templates === null}
         label={texts.template}
         onChange={({ value }) => {
           pendingKey.current = undefined;
           setTemplateId(value);
         }}
-        options={templates.map((template) => ({ value: template.id, label: template.name }))}
+        options={(templates ?? []).map((template) => ({ value: template.id, label: template.name }))}
         value={templateId}
       />
       {count > 1 && (
@@ -140,7 +159,7 @@ export const GenerateDialog = () => {
       )}
       <Stack align="center" direction="horizontal" gap="sm" wrap>
         <Button
-          disabled={!templateId || count === 0}
+          disabled={!templateId || templates === null || count === 0}
           icon="file"
           loading={busy}
           onPress={() => void start()}

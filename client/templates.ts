@@ -1,7 +1,6 @@
-/* Templates as the installation's configuration holds them, and the checks
- * the editor makes while someone types. The server component checks a
- * template again before a run starts (server/core/src/template.rs); keep
- * the two in step. */
+/* Templates, and the checks the Templates application makes while someone
+ * edits one. The server component checks a template again before a run
+ * starts (server/core/src/template.rs); keep the two in step. */
 import builtinTemplates from '../templates/builtins.json';
 
 export type PageSize = 'a4' | 'letter';
@@ -16,8 +15,6 @@ export type Template = {
   attach_to?: string;
 };
 
-export type Configuration = { templates?: Template[] } & Record<string, unknown>;
-
 export const maximumTemplates = 12;
 export const maximumBody = 4000;
 export const maximumTitle = 200;
@@ -26,13 +23,6 @@ const maximumMarks = 60;
 const maximumColumns = 8;
 
 export const builtins = builtinTemplates as Template[];
-
-/* The templates a run can use: the saved ones, or the built-in ones while
- * none are saved. */
-export const templatesOf = (configuration: Configuration | null | undefined): Template[] => {
-  const saved = configuration?.templates;
-  return Array.isArray(saved) && saved.length > 0 ? saved : builtins;
-};
 
 const recordMarks = ['record.id', 'record.fingerprint', 'record.values'];
 const attributeCode = /^[a-z0-9_-]{1,64}$/;

@@ -39,6 +39,8 @@ const MAX_MISSING_LISTED_BYTES: usize = 120;
 /// Failed records listed on the run page; the counts cover the rest.
 const MAX_LISTED_FAILURES: usize = 20;
 const REPORT_OUTPUT: &str = "report.json";
+/// Storage keys of the templates runs pinned start with this.
+const RUN_PREFIX: &str = "run/";
 const GENERATED_TAG: &str = "document-generated";
 const MAX_FILE_NAME_CHARS: usize = 80;
 
@@ -53,7 +55,7 @@ enum Output {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Input {
-    /// The ID of a template in the configuration.
+    /// The ID of a saved or built-in template.
     template: String,
     output: Output,
     /// The language of the person who started the run, such as `pl`: a
@@ -298,17 +300,62 @@ fn rejected(code: &str, message: impl Into<String>) -> Failure {
     })
 }
 
-/// The run's template, from the configuration the run started with.
-fn load_template(request: &OperationRequest, input: &Input) -> Result<Template, String> {
-    let templates = template::from_configuration(&request.configuration)?;
-    let template = templates
-        .into_iter()
-        .find(|template| template.id == input.template)
-        .ok_or_else(|| format!("The template \"{}\" no longer exists.", input.template))?;
-    template
-        .validate()
-        .map_err(|error| format!("The template \"{}\" cannot be used. {error}", template.name))?;
+/// The storage key a run keeps its template under.
+fn run_key(request: &OperationRequest) -> String {
+    format!("{RUN_PREFIX}{}", request.run_id)
+}
+
+/// The value stored under `key`, or `None`.
+fn stored(key: &str) -> Result<Option<Value>, String> {
+    let response = api::call("storage.get.v1", &json!({ "key": key }).to_string())?;
+    let response = parse(&response, "storage entry")?;
+    Ok((!response.is_null()).then(|| response["value"].clone()))
+}
+
+fn decode_template(value: Value) -> Result<Template, String> {
+    serde_json::from_value(value).map_err(|_| "A saved template is not valid.".to_owned())
+}
+
+/// The template the request names, as it is saved now: from storage, or
+/// a built-in one before any template is saved there.
+fn current_template(input: &Input) -> Result<Template, String> {
+    let saved = stored(&template::storage_key(&input.template))?
+        .map(decode_template)
+        .transpose()?;
+    let any_saved = saved.is_some() || {
+        let page = json!({ "prefix": template::STORAGE_PREFIX, "limit": 1 });
+        let response = api::call("storage.list.v1", &page.to_string())?;
+        let response = parse(&response, "storage page")?;
+        response["entries"]
+            .as_array()
+            .is_some_and(|entries| !entries.is_empty())
+    };
+    template::resolve(&input.template, saved, any_saved)
+}
+
+/// Pins the run's template: later batches render this copy, so an edit
+/// made while the run goes on cannot change its documents.
+fn pin_template(request: &OperationRequest, input: &Input) -> Result<Template, String> {
+    let template = current_template(input)?;
+    let entry = json!({ "key": run_key(request), "value": template });
+    api::call("storage.set.v1", &entry.to_string())?;
     Ok(template)
+}
+
+/// The template the run pinned when it started.
+fn load_template(request: &OperationRequest, input: &Input) -> Result<Template, String> {
+    match stored(&run_key(request))? {
+        Some(value) => {
+            let template = decode_template(value)?;
+            template.validate().map_err(|error| {
+                format!("The template \"{}\" cannot be used. {error}", template.name)
+            })?;
+            Ok(template)
+        }
+        // `prepare` pins it before the first batch; this covers a run that
+        // lost its copy.
+        None => pin_template(request, input),
+    }
 }
 
 fn document_name(template: &Template, position: u64) -> String {
@@ -764,12 +811,22 @@ fn step(
     }
 }
 
-/// Refuses a run whose template is missing or invalid before it starts.
+/// Refuses a run whose template is missing or invalid before it starts,
+/// and pins the template it will render.
 pub fn prepare(request: &OperationRequest) -> Result<String, String> {
     let input: Input =
         serde_json::from_str(&request.input).map_err(|_| "The request is not valid.")?;
-    load_template(request, &input)?;
+    pin_template(request, &input)?;
     Ok("validated document request".into())
+}
+
+/// Forgets the run's pinned template once the run has ended. A copy that
+/// cannot be removed now is harmless: it is never read again.
+pub fn release(request: &OperationRequest) {
+    let _ = api::call(
+        "storage.delete.v1",
+        &json!({ "key": run_key(request) }).to_string(),
+    );
 }
 
 /// An unreadable input, checkpoint or template cannot succeed on retry, so
