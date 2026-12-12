@@ -27,7 +27,7 @@ export const GenerateDialog = () => {
   const context = useOutletContext<ActionContext>();
   const attricat = useAttricat();
   const configuration = useConfiguration<Configuration | null>();
-  const { texts, locale } = useTexts();
+  const { texts, locale, formatLocale } = useTexts();
   const templates = templatesOf(configuration);
   const count = context.record_ids?.length ?? 0;
 
@@ -69,7 +69,12 @@ export const GenerateDialog = () => {
     try {
       const { run_id } = await attricat.operations.start({
         operation_id: operationId,
-        input: { template: templateId, output: count > 1 ? output : 'individual', locale },
+        input: {
+          template: templateId,
+          output: count > 1 ? output : 'individual',
+          locale,
+          format_locale: formatLocale,
+        },
         idempotency_key: pendingKey.current,
       });
       pendingKey.current = undefined;

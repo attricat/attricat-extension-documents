@@ -56,10 +56,40 @@ struct Input {
     /// The ID of a template in the configuration.
     template: String,
     output: Output,
-    /// The format locale of the person who started the run, such as
-    /// `pl-PL`: a batch has no viewer to ask.
+    /// The language of the person who started the run, such as `pl`: a
+    /// batch has no viewer to ask.
     #[serde(default)]
     locale: String,
+    /// The locale that person reads numbers in, such as `pl-PL`, when it
+    /// is not their language's.
+    #[serde(default)]
+    format_locale: Option<String>,
+}
+
+/// The locales a run prints values in.
+#[derive(Clone, Copy)]
+struct Locales<'a> {
+    /// Words such as yes and no.
+    words: &'a str,
+    numbers: &'a str,
+}
+
+impl<'a> From<&'a str> for Locales<'a> {
+    fn from(locale: &'a str) -> Self {
+        Self {
+            words: locale,
+            numbers: locale,
+        }
+    }
+}
+
+impl Input {
+    fn locales(&self) -> Locales<'_> {
+        Locales {
+            words: &self.locale,
+            numbers: self.format_locale.as_deref().unwrap_or(&self.locale),
+        }
+    }
 }
 
 #[derive(Clone, Copy, Default, Deserialize, Serialize, PartialEq, Eq)]
@@ -175,11 +205,11 @@ fn truncate(text: &str, limit: usize) -> String {
 
 /// A saved value as text for the page. Resolved values have the shape
 /// `{code: {"value": ..., "source_context": ...}}`.
-fn scalar_text(value: &Value, locale: &str) -> Option<String> {
+fn scalar_text(value: &Value, locale: Locales) -> Option<String> {
     match value {
         Value::String(text) if !text.trim().is_empty() => Some(text.trim().to_owned()),
-        Value::Number(number) => Some(format::number(&number.to_string(), locale)),
-        Value::Bool(flag) => Some(format::boolean(*flag, locale).to_owned()),
+        Value::Number(number) => Some(format::number(&number.to_string(), locale.numbers)),
+        Value::Bool(flag) => Some(format::boolean(*flag, locale.words).to_owned()),
         Value::Array(items) => {
             let parts: Vec<String> = items
                 .iter()
@@ -193,7 +223,13 @@ fn scalar_text(value: &Value, locale: &str) -> Option<String> {
 
 /// Captures the values the template's marks name, and every saved value
 /// when it prints them all, within the checkpoint's budget.
-fn capture(member: &Value, read_at: &str, template: &Template, locale: &str) -> Captured {
+fn capture<'a>(
+    member: &Value,
+    read_at: &str,
+    template: &Template,
+    locale: impl Into<Locales<'a>>,
+) -> Captured {
+    let locale = locale.into();
     let (codes, all_values): (BTreeSet<String>, bool) = template.references();
     let mut values = Vec::new();
     let mut all = Vec::new();
@@ -513,7 +549,7 @@ fn step(
                 let position = member["position"].as_u64().unwrap_or_default();
                 match member["status"].as_str() {
                     Some("available") => {
-                        let captured = capture(member, read_at, template, &input.locale);
+                        let captured = capture(member, read_at, template, input.locales());
                         match validate(template, &captured) {
                             Ok(()) => {
                                 checkpoint.pending = Some(captured);
@@ -803,6 +839,26 @@ mod tests {
         assert_eq!(captured.value("tags"), None);
         assert!(captured.all.is_empty());
         assert_eq!(captured.fingerprint.len(), 32);
+    }
+
+    #[test]
+    fn numbers_follow_the_number_format_and_words_the_language() {
+        let input: Input = serde_json::from_value(json!({
+            "template": "t", "output": "individual", "locale": "pl", "format_locale": "en-US",
+        }))
+        .unwrap();
+        let captured = capture(
+            &member(),
+            "now",
+            &template("{{ price }} {{ in_stock }}"),
+            input.locales(),
+        );
+        assert_eq!(captured.value("price"), Some("12,345.5"));
+        assert_eq!(captured.value("in_stock"), Some("tak"));
+        let plain: Input =
+            serde_json::from_value(json!({"template": "t", "output": "zip", "locale": "pl"}))
+                .unwrap();
+        assert_eq!(plain.locales().numbers, "pl");
     }
 
     #[test]

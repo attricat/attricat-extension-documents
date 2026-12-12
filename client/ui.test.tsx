@@ -66,7 +66,7 @@ describe('generate dialog', () => {
     const started = view.calls.find((call) => call.method === 'operations.start');
     expect(started?.payload).toMatchObject({
       operation_id: 'generate-documents',
-      input: { template: 'label', output: 'zip', locale: 'en' },
+      input: { template: 'label', output: 'zip', locale: 'en', format_locale: 'en' },
     });
     expect((started?.payload as { idempotency_key: string }).idempotency_key).toMatch(/^doc-[0-9a-f]{24}$/);
 
@@ -141,6 +141,7 @@ describe('generate dialog', () => {
       context: actionContext(2),
       configuration: { templates: own },
       locale: 'pl',
+      formatLocale: 'en-GB',
       broker: {
         'operations.start': () => {
           attempts += 1;
@@ -160,6 +161,9 @@ describe('generate dialog', () => {
       .map((call) => (call.payload as { idempotency_key: string }).idempotency_key);
     expect(keys).toHaveLength(2);
     expect(keys[0]).toBe(keys[1]);
+    expect(view.calls.find((call) => call.method === 'operations.start')?.payload).toMatchObject({
+      input: { locale: 'pl', format_locale: 'en-GB' },
+    });
     view.getByText('Gotowe');
   });
 });

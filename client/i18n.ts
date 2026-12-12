@@ -1,7 +1,7 @@
 /* Every text the native UI shows, in English and Polish. The viewer's
  * language comes from Attricat (`useLocale`); anything but Polish reads
  * English. */
-import { useLocale } from '@attricat/extension';
+import { useFormatLocale, useLocale } from '@attricat/extension';
 import type { Problem } from './templates';
 
 /* Picks the Polish plural form: 1 rekord, 2 rekordy, 5 rekordów. */
@@ -230,5 +230,6 @@ export const textsFor = (locale: string): Texts => (isPolish(locale) ? polish : 
 /* The viewer's texts. */
 export const useTexts = () => {
   const locale = useLocale();
-  return { texts: textsFor(locale), locale };
+  // Numbers follow the viewer's number format, which need not be their language's.
+  return { texts: textsFor(locale), locale, formatLocale: useFormatLocale() };
 };
