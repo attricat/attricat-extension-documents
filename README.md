@@ -82,7 +82,7 @@ named after the document's title. A field that holds one file gets the new
 document in place of the old one; a field that holds several gets it added.
 Generating an unchanged document again adds nothing.
 
-This needs an Attricat release after 1.41.2, the two optional permissions above, a
+This needs Attricat 1.42.0 or newer, the two optional permissions above, a
 field that accepts PDF files, and a person who may edit the record: the file
 is saved as them. A document that cannot be saved is still generated and
 downloadable; the record counts as failed, with the reason on the run page
