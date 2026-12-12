@@ -18,8 +18,9 @@ and Polish and follows each person's language.
    `dist/attricat-documents-<version>.tar.zst`.
 3. Grant the permissions it asks for and enable it.
 
-It needs Attricat with extension host API 1.4 or newer, and makes no network
-requests.
+It needs Attricat 1.43.0 or newer (extension host API 1.5), and makes no
+network requests. Documents 0.3.0 runs on host API 1.4, without the record
+picker.
 
 | Permission | Why |
 | --- | --- |
@@ -27,6 +28,7 @@ requests.
 | `attricat.annotations.write` | Tag each record a document was generated for, and note which document. |
 | `artifacts.write` | Store the generated files. |
 | `storage.extension` | Keep the templates the Document templates application saves. |
+| `client.records.pick` | Let the Document templates application ask you to choose a record to preview, in Attricat's own record picker. It learns only the record you chose. |
 | `client.operations.start`, `client.operations.read`, `client.operations.cancel` | Start a run from the dialog, follow it, download its files and cancel it. |
 | `client.action_dialog`, `client.record_action`, `client.explorer_row_action`, `client.explorer_bulk_action` | Show the actions and the dialog. |
 | `attricat.write`, `artifacts.read` (optional) | Save each generated document to a file field of its record. Grant them only if a template does that. |
@@ -70,10 +72,11 @@ and shows the one being edited as the page it prints:
   align a column. Columns can be aligned when the table has a header row.
 - **All values** prints every saved value of the record as a table.
 
-**Preview** shows the document a record gets: paste the record's ID, or the
-link to its page, and the template is filled in with its values, unsaved
-changes included. It prints values as a run in the default context does,
-and reads the record as the person previewing, so it shows only records they
+**Preview** shows the document a record gets. Click **Choose a record…** and
+pick one in Attricat's record picker, or paste a record's ID or the link to
+its page. The template is then filled in with its values, unsaved changes
+included. It prints values as a run in the default context does. The picker
+and the read both run as the person previewing, so it shows only records they
 may read. Records previewed during the visit stay a click away.
 
 A template also has a name, an ID (used in file names: `datasheet-1.pdf`,
@@ -204,7 +207,7 @@ signed-in owner's session file:
 
 ```sh
 ATTRICAT_URL=http://127.0.0.1:<web-port> ATTRICAT_SESSION_FILE=.session \
-  ATTRICAT_ARCHIVE=dist/attricat-documents-0.3.0.tar.zst just e2e
+  ATTRICAT_ARCHIVE=dist/attricat-documents-0.4.0.tar.zst just e2e
 ```
 
 ## License

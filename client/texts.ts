@@ -142,9 +142,12 @@ const english = {
   view: 'View',
   edit: 'Edit',
   preview: 'Preview',
-  previewRecord: 'Record to preview',
+  chooseRecord: 'Choose a record…',
+  pickTitle: 'Choose a record to preview',
+  pickFailed: 'The record picker could not be opened. Try again.',
+  previewRecord: 'Or paste a record’s ID or link',
   previewRecordHelp:
-    'Paste a record’s ID, or the link to its page. The preview prints the record’s values in the default context, as a run there does; unsaved changes are included.',
+    'The preview prints the record’s values in the default context, as a run there does; unsaved changes are included.',
   show: 'Show',
   previewLoading: 'Reading…',
   previewInvalid: 'Paste a record ID, or a link to a record’s page.',
@@ -153,7 +156,8 @@ const english = {
   previewLabel: 'Document preview',
   previewMissing: (codes: string) => `This record has no value for: ${codes}. The document prints - in their place.`,
   recentRecords: 'Records previewed',
-  recordLabel: (blueprint: string, id: string) => `${blueprint ? `${blueprint} · ` : ''}${id.slice(0, 8)}`,
+  recordLabel: (blueprint: string, label: string | undefined, id: string) =>
+    `${blueprint ? `${blueprint} · ` : ''}${label || id.slice(0, 8)}`,
   fingerprintStandIn: '(fingerprint)',
   shortcuts:
     'Shortcuts: # and space for a heading, ## for a subheading, --- for a line, Shift+Enter for a new line in the same paragraph, Tab to move between table cells.',
@@ -316,9 +320,12 @@ const polish: Texts = {
   view: 'Widok',
   edit: 'Edycja',
   preview: 'Podgląd',
-  previewRecord: 'Rekord do podglądu',
+  chooseRecord: 'Wybierz rekord…',
+  pickTitle: 'Wybierz rekord do podglądu',
+  pickFailed: 'Nie udało się otworzyć wyboru rekordu. Spróbuj ponownie.',
+  previewRecord: 'Albo wklej identyfikator lub link rekordu',
   previewRecordHelp:
-    'Wklej identyfikator rekordu albo link do jego strony. Podgląd drukuje wartości rekordu w kontekście domyślnym, tak jak generowanie w nim; uwzględnia niezapisane zmiany.',
+    'Podgląd drukuje wartości rekordu w kontekście domyślnym, tak jak generowanie w nim; uwzględnia niezapisane zmiany.',
   show: 'Pokaż',
   previewLoading: 'Odczytywanie…',
   previewInvalid: 'Wklej identyfikator rekordu albo link do strony rekordu.',
@@ -327,7 +334,7 @@ const polish: Texts = {
   previewLabel: 'Podgląd dokumentu',
   previewMissing: (codes) => `Ten rekord nie ma wartości dla: ${codes}. W ich miejscu dokument drukuje -.`,
   recentRecords: 'Oglądane rekordy',
-  recordLabel: (blueprint, id) => `${blueprint ? `${blueprint} · ` : ''}${id.slice(0, 8)}`,
+  recordLabel: (blueprint, label, id) => `${blueprint ? `${blueprint} · ` : ''}${label || id.slice(0, 8)}`,
   fingerprintStandIn: '(odcisk)',
   shortcuts:
     'Skróty: # i spacja to nagłówek, ## podtytuł, --- linia, Shift+Enter nowa linia w tym samym akapicie, Tab przechodzi między komórkami tabeli.',

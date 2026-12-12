@@ -20,6 +20,7 @@ const paths = {
   rowRemove: '<rect width="18" height="7" x="3" y="3" rx="1"/><path d="M9 17h6"/>',
   columnRemove: '<rect width="7" height="18" x="3" y="3" rx="1"/><path d="M14 12h6"/>',
   header: '<rect width="18" height="18" x="3" y="3" rx="2"/><path d="M3 9h18"/><path d="M7 6h.01"/><path d="M11 6h.01"/>',
+  search: '<circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/>',
   close: '<path d="M18 6 6 18"/><path d="m6 6 12 12"/>',
 } as const;
 

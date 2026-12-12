@@ -328,6 +328,9 @@ describe('templates', () => {
     expect(manifest.ui.find((contribution) => contribution.kind === 'navigation')).toMatchObject({ route: 'templates' });
     expect(manifest.artifacts.find((artifact) => artifact.id === 'app')).toMatchObject({ kind: 'client_frame' });
     expect(manifest.permissions).toContain('storage.extension');
+    // The preview's record picker is host API 1.5's `attricat.records.pick`.
+    expect(manifest.permissions).toContain('client.records.pick');
+    expect(manifest.attricat.host_api).toBe('>=1.5.0, <2.0.0');
     expect(manifest.ui.some((contribution) => contribution.outlet === 'extension_configuration')).toBe(false);
   });
 });

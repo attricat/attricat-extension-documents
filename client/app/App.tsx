@@ -2,7 +2,7 @@
  * edited as the page it prints. Templates are saved to the extension's
  * storage (../library.ts); the dialog and the server component read them
  * from there. */
-import type { AttricatClient } from '@attricat/extension';
+import type { AttricatClient, RecordPick } from '@attricat/extension';
 import { useEffect, useRef, useState } from 'preact/hooks';
 import type { EditorState } from 'prosemirror-state';
 import { isInTable } from 'prosemirror-tables';
@@ -161,7 +161,7 @@ export const App = ({ attricat, language }: { attricat: FrameAttricat; language:
   const [sample, setSample] = useState<Sample | null>(null);
   const [recent, setRecent] = useState<Sample[]>([]);
   const [recordInput, setRecordInput] = useState('');
-  const [recordState, setRecordState] = useState<'idle' | 'loading' | 'invalid' | 'failed'>('idle');
+  const [recordState, setRecordState] = useState<'idle' | 'loading' | 'invalid' | 'failed' | 'pickFailed'>('idle');
   const keys = useRef(0);
   const views = useRef<{ title: EditorView | null; body: EditorView | null }>({ title: null, body: null });
   const target = useRef<'title' | 'body'>('body');
@@ -201,7 +201,7 @@ export const App = ({ attricat, language }: { attricat: FrameAttricat; language:
   };
 
   /* Reads a record through the viewer's own session and previews it. */
-  const showRecord = async (input: string) => {
+  const showRecord = async (input: string, picked?: RecordPick) => {
     const id = recordIdIn(input);
     if (!id) {
       setRecordState('invalid');
@@ -210,10 +210,17 @@ export const App = ({ attricat, language }: { attricat: FrameAttricat; language:
     setRecordState('loading');
     try {
       const read = await attricat.request<RecordRead>(recordPath(id));
-      const next = sampleOf(read, {
+      const fromRecord = sampleOf(read, {
         words: language,
         numbers: attricat.locale?.format_locale ?? language,
       });
+      // A record picked earlier keeps the names the picker gave it.
+      const known = recent.find((item) => item.id === fromRecord.id);
+      const next: Sample = {
+        ...fromRecord,
+        blueprint: picked?.blueprint.name || known?.blueprint || fromRecord.blueprint,
+        label: picked?.label || known?.label,
+      };
       setSample(next);
       setRecent((list) => [next, ...list.filter((item) => item.id !== next.id)].slice(0, 6));
       setRecordInput('');
@@ -222,6 +229,19 @@ export const App = ({ attricat, language }: { attricat: FrameAttricat; language:
       setRecordState('failed');
     }
   };
+
+  /* Opens Attricat's record picker and previews the record chosen. */
+  const pickRecord = async () => {
+    setRecordState('idle');
+    try {
+      const picked = await attricat.records.pick({ title: texts.pickTitle });
+      if (picked) await showRecord(picked.record_id, picked);
+    } catch {
+      setRecordState('pickFailed');
+    }
+  };
+
+  const recordError = recordState === 'invalid' || recordState === 'failed' || recordState === 'pickFailed';
 
   if (failed && !library)
     return (
@@ -557,6 +577,17 @@ export const App = ({ attricat, language }: { attricat: FrameAttricat; language:
 
           {mode === 'preview' && (
             <div class="record-picker">
+              <div>
+                <button
+                  class="button button-primary"
+                  disabled={recordState === 'loading'}
+                  onClick={() => void pickRecord()}
+                  type="button"
+                >
+                  <Icon name="search" />
+                  {texts.chooseRecord}
+                </button>
+              </div>
               <form
                 class="row"
                 onSubmit={(event) => {
@@ -582,20 +613,22 @@ export const App = ({ attricat, language }: { attricat: FrameAttricat; language:
                     value={recordInput}
                   />
                 </div>
-                <button class="button button-primary" disabled={recordState === 'loading'} type="submit">
+                <button class="button" disabled={recordState === 'loading'} type="submit">
                   {recordState === 'loading' ? texts.previewLoading : texts.show}
                 </button>
               </form>
               <p
-                class={recordState === 'invalid' || recordState === 'failed' ? 'setting-error' : 'setting-help'}
+                class={recordError ? 'setting-error' : 'setting-help'}
                 id="preview-record-help"
-                role={recordState === 'failed' ? 'alert' : undefined}
+                role={recordError ? 'alert' : undefined}
               >
                 {recordState === 'invalid'
                   ? texts.previewInvalid
                   : recordState === 'failed'
                     ? texts.previewFailed
-                    : texts.previewRecordHelp}
+                    : recordState === 'pickFailed'
+                      ? texts.pickFailed
+                      : texts.previewRecordHelp}
               </p>
               {recent.length > 0 && (
                 <div class="chips" aria-label={texts.recentRecords} role="group">
@@ -608,7 +641,7 @@ export const App = ({ attricat, language }: { attricat: FrameAttricat; language:
                       title={item.id}
                       type="button"
                     >
-                      {texts.recordLabel(item.blueprint, item.id)}
+                      {texts.recordLabel(item.blueprint, item.label, item.id)}
                     </button>
                   ))}
                 </div>

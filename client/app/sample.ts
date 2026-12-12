@@ -20,6 +20,8 @@ export type Locales = { words: string; numbers: string };
 export type Sample = {
   id: string;
   blueprint: string;
+  /* The record's label as Attricat shows it, when the picker gave one. */
+  label?: string;
   values: Map<string, string>;
 };
 
