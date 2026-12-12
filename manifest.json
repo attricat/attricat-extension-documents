@@ -121,6 +121,10 @@
             "locale": {
               "type": "string",
               "maxLength": 35
+            },
+            "format_locale": {
+              "type": "string",
+              "maxLength": 35
             }
           }
         },

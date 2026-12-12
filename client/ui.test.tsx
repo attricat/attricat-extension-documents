@@ -69,6 +69,15 @@ describe('generate dialog', () => {
       input: { template: 'label', output: 'zip', locale: 'en', format_locale: 'en' },
     });
     expect((started?.payload as { idempotency_key: string }).idempotency_key).toMatch(/^doc-[0-9a-f]{24}$/);
+    // The host refuses an input the manifest's schema does not describe.
+    const schema = manifest.server.operations[0].request_schema;
+    const input = (started?.payload as { input: Record<string, string> }).input;
+    for (const [key, value] of Object.entries(input)) {
+      const property = (schema.properties as Record<string, { pattern?: string; enum?: string[] }>)[key];
+      expect(property, key).toBeDefined();
+      if (property.pattern) expect(new RegExp(property.pattern).test(value), key).toBe(true);
+      if (property.enum) expect(property.enum).toContain(value);
+    }
 
     await wait(60);
     await view.settle();
