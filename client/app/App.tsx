@@ -45,6 +45,8 @@ import {
   type Labels,
 } from './editing';
 import { Icon, type IconName } from './icons';
+import { Preview } from './Preview';
+import { recordIdIn, recordPath, sampleOf, type RecordRead, type Sample } from './sample';
 
 /* The frame's `attricat` object: the client calls, and what the host
  * passes in. */
@@ -153,6 +155,13 @@ export const App = ({ attricat, language }: { attricat: FrameAttricat; language:
   const [confirming, setConfirming] = useState(false);
   const [bodyState, setBodyState] = useState<EditorState | null>(null);
   const [picker, setPicker] = useState<{ code: string; invalid: boolean } | null>(null);
+  const [mode, setMode] = useState<'edit' | 'preview'>('edit');
+  // The record the preview fills in, the ones previewed this visit, and
+  // what was pasted to find one.
+  const [sample, setSample] = useState<Sample | null>(null);
+  const [recent, setRecent] = useState<Sample[]>([]);
+  const [recordInput, setRecordInput] = useState('');
+  const [recordState, setRecordState] = useState<'idle' | 'loading' | 'invalid' | 'failed'>('idle');
   const keys = useRef(0);
   const views = useRef<{ title: EditorView | null; body: EditorView | null }>({ title: null, body: null });
   const target = useRef<'title' | 'body'>('body');
@@ -189,6 +198,29 @@ export const App = ({ attricat, language }: { attricat: FrameAttricat; language:
   const update = (patch: Partial<Template>) => {
     setDraft((current) => current && { ...current, template: { ...current.template, ...patch } });
     setNotice(null);
+  };
+
+  /* Reads a record through the viewer's own session and previews it. */
+  const showRecord = async (input: string) => {
+    const id = recordIdIn(input);
+    if (!id) {
+      setRecordState('invalid');
+      return;
+    }
+    setRecordState('loading');
+    try {
+      const read = await attricat.request<RecordRead>(recordPath(id));
+      const next = sampleOf(read, {
+        words: language,
+        numbers: attricat.locale?.format_locale ?? language,
+      });
+      setSample(next);
+      setRecent((list) => [next, ...list.filter((item) => item.id !== next.id)].slice(0, 6));
+      setRecordInput('');
+      setRecordState('idle');
+    } catch {
+      setRecordState('failed');
+    }
   };
 
   if (failed && !library)
@@ -505,6 +537,86 @@ export const App = ({ attricat, language }: { attricat: FrameAttricat; language:
             </Field>
           </fieldset>
 
+          <div aria-label={texts.view} class="tabs" role="tablist">
+            {(['edit', 'preview'] as const).map((item) => (
+              <button
+                aria-selected={mode === item}
+                class={`tab${mode === item ? ' tab-selected' : ''}`}
+                key={item}
+                onClick={() => {
+                  setMode(item);
+                  setPicker(null);
+                }}
+                role="tab"
+                type="button"
+              >
+                {item === 'edit' ? texts.edit : texts.preview}
+              </button>
+            ))}
+          </div>
+
+          {mode === 'preview' && (
+            <div class="record-picker">
+              <form
+                class="row"
+                onSubmit={(event) => {
+                  event.preventDefault();
+                  void showRecord(recordInput);
+                }}
+              >
+                <div class="setting picker-input">
+                  <label class="setting-label" for="preview-record">
+                    {texts.previewRecord}
+                  </label>
+                  <input
+                    aria-describedby="preview-record-help"
+                    aria-invalid={recordState === 'invalid' || recordState === 'failed' ? 'true' : undefined}
+                    class="input mono"
+                    id="preview-record"
+                    onInput={(event) => {
+                      setRecordInput(event.currentTarget.value);
+                      if (recordState !== 'loading') setRecordState('idle');
+                    }}
+                    placeholder="https://…/records/…"
+                    spellcheck={false}
+                    value={recordInput}
+                  />
+                </div>
+                <button class="button button-primary" disabled={recordState === 'loading'} type="submit">
+                  {recordState === 'loading' ? texts.previewLoading : texts.show}
+                </button>
+              </form>
+              <p
+                class={recordState === 'invalid' || recordState === 'failed' ? 'setting-error' : 'setting-help'}
+                id="preview-record-help"
+                role={recordState === 'failed' ? 'alert' : undefined}
+              >
+                {recordState === 'invalid'
+                  ? texts.previewInvalid
+                  : recordState === 'failed'
+                    ? texts.previewFailed
+                    : texts.previewRecordHelp}
+              </p>
+              {recent.length > 0 && (
+                <div class="chips" aria-label={texts.recentRecords} role="group">
+                  {recent.map((item) => (
+                    <button
+                      aria-pressed={sample?.id === item.id}
+                      class={`chip chip-record${sample?.id === item.id ? ' chip-current' : ''}`}
+                      key={item.id}
+                      onClick={() => void showRecord(item.id)}
+                      title={item.id}
+                      type="button"
+                    >
+                      {texts.recordLabel(item.blueprint, item.id)}
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+
+          {mode === 'edit' && (
           <div aria-label={texts.toolbar} class="toolbar" role="toolbar">
             <select
               aria-label={texts.blockStyle}
@@ -541,7 +653,8 @@ export const App = ({ attricat, language }: { attricat: FrameAttricat; language:
             <Tool disabled={!can(undo)} icon="undo" label={texts.undo} onPress={() => run(undo)} />
             <Tool disabled={!can(redo)} icon="redo" label={texts.redo} onPress={() => run(redo)} />
           </div>
-          {inTable && (
+          )}
+          {mode === 'edit' && inTable && (
             <div aria-label={texts.tableTools} class="toolbar toolbar-table" role="toolbar">
               <span class="toolbar-caption">{texts.tableTools}</span>
               <Tool disabled={!can(addRow)} icon="rowAdd" label={texts.addRow} onPress={() => run(addRow)} />
@@ -570,7 +683,7 @@ export const App = ({ attricat, language }: { attricat: FrameAttricat; language:
               <Tool icon="trash" label={texts.deleteTable} onPress={() => run(removeTable)} />
             </div>
           )}
-          {picker && (
+          {mode === 'edit' && picker && (
             <div class="picker">
               <div class="row">
                 <label class="setting picker-input">
@@ -627,7 +740,7 @@ export const App = ({ attricat, language }: { attricat: FrameAttricat; language:
             </div>
           )}
 
-          <div class={`page page-${template.page_size ?? 'a4'}`}>
+          <div class={`page page-${template.page_size ?? 'a4'}`} hidden={mode !== 'edit'}>
             <Editor
               key={`title-${draft.key}-${language}`}
               kind="title"
@@ -649,7 +762,21 @@ export const App = ({ attricat, language }: { attricat: FrameAttricat; language:
               value={template.body}
             />
           </div>
-          <div class="below-page">
+          {mode === 'preview' &&
+            (sample ? (
+              <Preview
+                body={template.body}
+                fingerprint={texts.fingerprintStandIn}
+                label={texts.previewLabel}
+                missingNote={texts.previewMissing}
+                pageSize={template.page_size ?? 'a4'}
+                sample={sample}
+                title={template.title ?? ''}
+              />
+            ) : (
+              <p class="notice notice-info">{texts.previewEmpty}</p>
+            ))}
+          <div class="below-page" hidden={mode !== 'edit'}>
             <span class={bodyLength > maximumBody ? 'setting-error' : 'muted small'}>
               {texts.characters(bodyLength, maximumBody)}
             </span>
@@ -665,7 +792,7 @@ export const App = ({ attricat, language }: { attricat: FrameAttricat; language:
               {texts.lineProblem(line)}
             </p>
           ))}
-          <p class="muted small">{texts.shortcuts}</p>
+          {mode === 'edit' && <p class="muted small">{texts.shortcuts}</p>}
         </section>
       </div>
     </main>

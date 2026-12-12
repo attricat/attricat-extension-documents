@@ -70,6 +70,19 @@ button:focus-visible, input:focus-visible, select:focus-visible, .editor:focus-v
 .chip:hover { background: var(--ac-action-hover); }
 .chip-record { font-family: var(--ac-font-sans); }
 
+[hidden] { display: none !important; }
+.tabs { display: flex; gap: 4px; border-bottom: 1px solid var(--ac-border-default); }
+.tab { border: 0; border-bottom: 2px solid transparent; background: none; padding: 6px 12px; margin-bottom: -1px; cursor: pointer; color: var(--ac-text-secondary); }
+.tab:hover { color: var(--ac-text-primary); }
+.tab-selected { color: var(--ac-text-primary); border-bottom-color: var(--ac-brand-primary); font-weight: 600; }
+.record-picker { display: grid; gap: 8px; }
+.record-picker .row { align-items: end; }
+.chip-current { background: var(--ac-action-selected); border-color: var(--ac-brand-primary); }
+.preview .editor-body td, .preview .editor-body th { min-width: 0; }
+.preview-missing { color: #8a8a8a; }
+.preview-stand-in { color: #8a8a8a; font-style: italic; }
+.preview-all-values td:first-child { color: #555; }
+
 /* The page: paper, as the PDF prints it. */
 .page { --ink: #1a1a1a; --line: #bfbfbf; color-scheme: light; background: #fff; color: var(--ink); font-family: 'IBM Plex Sans', var(--ac-font-sans); margin: 4px auto 0; width: calc(595 * var(--pt)); max-width: 100%; min-height: calc(420 * var(--pt)); padding: calc(48 * var(--pt)); border: 1px solid var(--ac-border-default); border-radius: 2px; box-shadow: 0 1px 3px rgba(0,0,0,.12); }
 .page-letter { width: calc(612 * var(--pt)); }

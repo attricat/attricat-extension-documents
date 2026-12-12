@@ -70,6 +70,12 @@ and shows the one being edited as the page it prints:
   align a column. Columns can be aligned when the table has a header row.
 - **All values** prints every saved value of the record as a table.
 
+**Preview** shows the document a record gets: paste the record's ID, or the
+link to its page, and the template is filled in with its values, unsaved
+changes included. It prints values as a run in the default context does,
+and reads the record as the person previewing, so it shows only records they
+may read. Records previewed during the visit stay a click away.
+
 A template also has a name, an ID (used in file names: `datasheet-1.pdf`,
 `datasheet.zip`), a page size (A4 or Letter) and a one-line title, which can
 hold fields too. An installation has up to 12 templates.
@@ -173,7 +179,7 @@ cargo run -p attricat-documents-core --example sample -- sample.pdf datasheet
 | Templates, marks, value formatting, PDF layout and the ZIP writer: host-independent, tested natively | `server/core` |
 | The `generate-documents` operation on `attricat:host@1.4.0` | `server/component` |
 | The generate dialog (native UI), where templates are kept, and the texts in English and Polish | `client` |
-| The Document templates application (Frame UI, Preact and ProseMirror): the editor's schema and its conversion to and from template text are in `document.ts` | `client/app` |
+| The Document templates application (Frame UI, Preact and ProseMirror): the editor's schema and its conversion to and from template text are in `document.ts`, the preview's value formatting in `sample.ts` | `client/app` |
 | The built-in templates, read by both the server and the UI | `templates/builtins.json` |
 | Browser and API checks against a running Attricat | `e2e/verify.mjs` |
 
@@ -184,7 +190,8 @@ The template checks exist twice: `server/core/src/template.rs` decides, and
 `client/templates.ts` repeats them so the editor can point at a mistake while
 someone types. Likewise, `client/app/document.ts` reads and writes the text
 the way `template::blocks` parses it, and `client/library.ts` picks templates
-the way `template::resolve` does. Change them together.
+the way `template::resolve` does, and `client/app/sample.ts` prints values
+the way `server/core/src/format.rs` and the operation's `scalar_text` do. Change them together.
 
 `pnpm run build` builds both client bundles: `dist/ui.js`, the native
 Worker, and `dist/app.js`, the application's frame module
@@ -197,7 +204,7 @@ signed-in owner's session file:
 
 ```sh
 ATTRICAT_URL=http://127.0.0.1:<web-port> ATTRICAT_SESSION_FILE=.session \
-  ATTRICAT_ARCHIVE=dist/attricat-documents-0.2.0.tar.zst just e2e
+  ATTRICAT_ARCHIVE=dist/attricat-documents-0.3.0.tar.zst just e2e
 ```
 
 ## License
