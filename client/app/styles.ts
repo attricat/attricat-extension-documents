@@ -69,6 +69,12 @@ button:focus-visible, input:focus-visible, select:focus-visible, .editor:focus-v
 .chip { border: 1px solid var(--ac-border-default); border-radius: var(--ac-radius-small); background: var(--ac-background-surface); padding: 2px 8px; font-family: var(--ac-font-mono); font-size: 12px; cursor: pointer; }
 .chip:hover { background: var(--ac-action-hover); }
 .chip-record { font-family: var(--ac-font-sans); }
+.chip-field { font-family: var(--ac-font-sans); display: inline-flex; align-items: baseline; gap: 6px; }
+.chip-field code { font-family: var(--ac-font-mono); font-size: 11px; color: var(--ac-text-secondary); }
+.chip[aria-disabled='true'] { cursor: default; color: var(--ac-text-disabled); background: none; }
+.chip[aria-disabled='true'] code { color: var(--ac-text-disabled); }
+.suggest-source { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.suggest-group { display: grid; gap: 4px; }
 
 [hidden] { display: none !important; }
 .tabs { display: flex; gap: 4px; border-bottom: 1px solid var(--ac-border-default); }

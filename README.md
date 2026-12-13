@@ -18,9 +18,10 @@ and Polish and follows each person's language.
    `dist/attricat-documents-<version>.tar.zst`.
 3. Grant the permissions it asks for and enable it.
 
-It needs Attricat 1.43.0 or newer (extension host API 1.5), and makes no
-network requests. Documents 0.3.0 runs on host API 1.4, without the record
-picker.
+It needs Attricat 1.44.0 or newer (extension host API 1.6), and makes no
+network requests. Documents 0.4.0 runs on host API 1.5, without field
+suggestions from a blueprint, and 0.3.0 on host API 1.4, without the record
+picker either.
 
 | Permission | Why |
 | --- | --- |
@@ -29,6 +30,7 @@ picker.
 | `artifacts.write` | Store the generated files. |
 | `storage.extension` | Keep the templates the Document templates application saves. |
 | `client.records.pick` | Let the Document templates application ask you to choose a record to preview, in Attricat's own record picker. It learns only the record you chose. |
+| `client.blueprints.pick` | Let the Document templates application ask you which blueprint's fields to suggest, in Attricat's own blueprint picker. It learns only the blueprint you chose. |
 | `client.operations.start`, `client.operations.read`, `client.operations.cancel` | Start a run from the dialog, follow it, download its files and cancel it. |
 | `client.action_dialog`, `client.record_action`, `client.explorer_row_action`, `client.explorer_bulk_action` | Show the actions and the dialog. |
 | `attricat.write`, `artifacts.read` (optional) | Save each generated document to a file field of its record. Grant them only if a template does that. |
@@ -65,8 +67,14 @@ and shows the one being edited as the page it prints:
   `# ` and `## ` at the start of a line do the same, and `---` draws a line.
   Enter starts a new paragraph, Shift+Enter a new line in the same one.
 - **Insert field** prints a record's value: type its attribute code, or pick
-  one that other templates use, **Record ID** or **Fingerprint**. Typing
-  `{{ price }}` in the text inserts the field too.
+  one of the fields it suggests, one that other templates use, **Record ID**
+  or **Fingerprint**. Typing `{{ price }}` in the text inserts the field too.
+  Choose a blueprint there and it suggests that blueprint's fields by name;
+  fields that don't print, such as files and linked records, are shown but
+  can't be inserted. Each template remembers its blueprint. Until one is
+  chosen, the blueprint of the first record you preview is used. Below the
+  page, the template's fields that the blueprint doesn't have are named; this
+  is only a hint, since one template can serve several blueprints.
 - **Table** adds a table with a header row. Tab moves to the next cell and
   adds a row at the end; the table tools add and remove rows and columns and
   align a column. Columns can be aligned when the table has a header row.
@@ -182,7 +190,7 @@ cargo run -p attricat-documents-core --example sample -- sample.pdf datasheet
 | Templates, marks, value formatting, PDF layout and the ZIP writer: host-independent, tested natively | `server/core` |
 | The `generate-documents` operation on `attricat:host@1.4.0` | `server/component` |
 | The generate dialog (native UI), where templates are kept, and the texts in English and Polish | `client` |
-| The Document templates application (Frame UI, Preact and ProseMirror): the editor's schema and its conversion to and from template text are in `document.ts`, the preview's value formatting in `sample.ts` | `client/app` |
+| The Document templates application (Frame UI, Preact and ProseMirror): the editor's schema and its conversion to and from template text are in `document.ts`, the preview's value formatting in `sample.ts`, field suggestions in `suggestions.ts` | `client/app` |
 | The built-in templates, read by both the server and the UI | `templates/builtins.json` |
 | Browser and API checks against a running Attricat | `e2e/verify.mjs` |
 
@@ -194,7 +202,7 @@ The template checks exist twice: `server/core/src/template.rs` decides, and
 someone types. Likewise, `client/app/document.ts` reads and writes the text
 the way `template::blocks` parses it, and `client/library.ts` picks templates
 the way `template::resolve` does, and `client/app/sample.ts` prints values
-the way `server/core/src/format.rs` and the operation's `scalar_text` do. Change them together.
+the way `server/core/src/format.rs` and the operation's `scalar_text` do, and `client/app/suggestions.ts` offers the value types `scalar_text` prints. Change them together.
 
 `pnpm run build` builds both client bundles: `dist/ui.js`, the native
 Worker, and `dist/app.js`, the application's frame module
@@ -207,7 +215,7 @@ signed-in owner's session file:
 
 ```sh
 ATTRICAT_URL=http://127.0.0.1:<web-port> ATTRICAT_SESSION_FILE=.session \
-  ATTRICAT_ARCHIVE=dist/attricat-documents-0.4.0.tar.zst just e2e
+  ATTRICAT_ARCHIVE=dist/attricat-documents-0.5.0.tar.zst just e2e
 ```
 
 ## License

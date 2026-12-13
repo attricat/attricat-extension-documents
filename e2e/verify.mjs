@@ -175,6 +175,31 @@ try {
     await app.getByText('Saved.').waitFor({ timeout: 30_000 });
   });
 
+  await step('insert field: a blueprint’s fields are suggested, and kept for the template', async () => {
+    const app = page.frameLocator('iframe[sandbox]').first();
+    const fieldsOf = `Fields of Documents e2e ${suffix}`;
+    await app.getByRole('button', { name: 'Insert field' }).click();
+    await app.getByRole('button', { name: 'Choose a blueprint…' }).click();
+    // Attricat draws the picker outside the frame.
+    const picker = page.getByRole('dialog', { name: 'Blueprint for field suggestions' });
+    await picker.getByRole('combobox', { name: 'Blueprint' }).click({ timeout: 30_000 });
+    await page.getByRole('option', { name: `Documents e2e ${suffix}` }).click();
+    await picker.getByRole('button', { name: 'Choose' }).click();
+    const fields = app.getByRole('group', { name: fieldsOf });
+    await fields.waitFor({ timeout: 30_000 });
+    for (const code of ['title', 'price', 'colour'])
+      if ((await fields.getByRole('button', { name: new RegExp(`^${code}`) }).getAttribute('aria-disabled')) !== null)
+        throw new Error(`${code} is not offered`);
+    const datasheet = fields.getByRole('button', { name: /^datasheet:/ });
+    if ((await datasheet.getAttribute('aria-disabled')) !== 'true') throw new Error('a file field is offered');
+    if (shots) await page.screenshot({ path: `${shots}/suggestions.png`, fullPage: true });
+    // A visit later, the template still suggests that blueprint's fields.
+    await page.reload();
+    await app.getByRole('heading', { name: 'Document templates' }).waitFor({ timeout: 90_000 });
+    await app.getByRole('button', { name: 'Insert field' }).click();
+    await app.getByRole('group', { name: fieldsOf }).waitFor({ timeout: 30_000 });
+  });
+
   await step('record action: the dialog generates the record’s document', async () => {
     await page.goto(`${WEB}/records/${record}`);
     await page.getByRole('button', { name: 'Generate document…' }).click({ timeout: 90_000 });

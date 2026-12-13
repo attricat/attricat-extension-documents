@@ -139,6 +139,21 @@ const english = {
     `“${line}” prints as a heading, a line or a table row. Use the toolbar for those, or reword the line.`,
   reads: (codes: string) => `Reads: ${codes}`,
   readsNothing: 'This template reads no values by name.',
+  suggestFrom: (blueprint: string) => `Fields of ${blueprint}`,
+  suggestNone: 'Choose a blueprint to see the fields its records have.',
+  suggestLoading: 'Reading the blueprint’s fields…',
+  chooseBlueprint: 'Choose a blueprint…',
+  changeBlueprint: 'Change…',
+  blueprintPickTitle: 'Blueprint for field suggestions',
+  blueprintFailed: 'The blueprint could not be read. Choose it again.',
+  otherTemplates: 'Used in other templates',
+  notPrinted: (reason: 'file' | 'relationship' | 'json'): string =>
+    reason === 'file'
+      ? 'Files don’t print in a document.'
+      : reason === 'relationship'
+        ? 'Linked records don’t print in a document yet.'
+        : 'JSON values don’t print in a document.',
+  notInBlueprint: (blueprint: string, codes: string) => `Not fields of ${blueprint}: ${codes}`,
   view: 'View',
   edit: 'Edit',
   preview: 'Preview',
@@ -317,6 +332,21 @@ const polish: Texts = {
     `„${line}” drukuje się jako nagłówek, linia lub wiersz tabeli. Użyj do tego paska narzędzi albo zmień treść linii.`,
   reads: (codes) => `Odczytuje: ${codes}`,
   readsNothing: 'Ten szablon nie odczytuje żadnej wartości po nazwie.',
+  suggestFrom: (blueprint) => `Pola schematu ${blueprint}`,
+  suggestNone: 'Wybierz schemat, aby zobaczyć pola jego rekordów.',
+  suggestLoading: 'Odczytywanie pól schematu…',
+  chooseBlueprint: 'Wybierz schemat…',
+  changeBlueprint: 'Zmień…',
+  blueprintPickTitle: 'Schemat podpowiedzi pól',
+  blueprintFailed: 'Nie udało się odczytać schematu. Wybierz go ponownie.',
+  otherTemplates: 'Używane w innych szablonach',
+  notPrinted: (reason) =>
+    reason === 'file'
+      ? 'Pliki nie drukują się w dokumencie.'
+      : reason === 'relationship'
+        ? 'Powiązane rekordy nie drukują się jeszcze w dokumencie.'
+        : 'Wartości JSON nie drukują się w dokumencie.',
+  notInBlueprint: (blueprint, codes) => `Nie są polami schematu ${blueprint}: ${codes}`,
   view: 'Widok',
   edit: 'Edycja',
   preview: 'Podgląd',
