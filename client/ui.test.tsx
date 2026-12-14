@@ -376,7 +376,7 @@ describe('templates', () => {
     // choosing a blueprint 1.6's `attricat.blueprints.pick`.
     expect(manifest.permissions).toContain('client.records.pick');
     expect(manifest.permissions).toContain('client.blueprints.pick');
-    expect(manifest.attricat.host_api).toBe('>=1.6.0, <2.0.0');
+    expect(manifest.attricat.host_api).toBe('>=1.7.0, <2.0.0');
     expect(manifest.ui.some((contribution) => contribution.outlet === 'extension_configuration')).toBe(false);
   });
 });

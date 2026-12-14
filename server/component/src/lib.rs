@@ -1,6 +1,6 @@
 //! Attricat Documents: PDF documents generated from records and templates.
 //!
-//! One component on the `attricat:host@1.4.0` ABI (`command-extension`
+//! One component on the `attricat:host@1.7.0` ABI (`command-extension`
 //! world). Its work is the `generate-documents` operation ([`operation`]),
 //! started for a record or an Explorer selection from the extension's
 //! dialog. Templates are saved in the extension's storage by its Templates

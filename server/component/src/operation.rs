@@ -14,8 +14,9 @@
 //!
 //! Documents are set by the render service the installation configures
 //! ([`crate::service`]): each record's document is a job sent to it, and a
-//! combined PDF one job holding every record's document. A run waits for a
-//! job between batches (`resume_after_ms`) rather than inside one.
+//! combined PDF one job holding every record's document. The service's
+//! answer is an input artifact of the run, which becomes the output (or the
+//! record's file) as it is; only a ZIP reads its bytes.
 //!
 //! An output takes at most 65,536 bytes in one batch. A piece that is
 //! larger is built again in the following batches, which append the rest
@@ -33,7 +34,7 @@ use sha2::{Digest, Sha256};
 use crate::attricat::host::outcomes::{Failure, Rejection};
 use crate::attricat::host::{api, artifacts, attricat_data, selection};
 use crate::exports::attricat::host::deferrable_operations::{BatchOutcome, OperationRequest};
-use crate::service::{self, Sent, Service, Status};
+use crate::service::{self, Rendered, Service};
 
 const MAX_APPEND_BYTES: usize = 65_536;
 /// What one record may add to the checkpoint while it waits to be rendered.
@@ -47,8 +48,6 @@ const MAX_LISTED_FAILURES: usize = 20;
 const REPORT_OUTPUT: &str = "report.json";
 /// Render jobs are run outputs too; the dialog does not offer them.
 const JOB_SUFFIX: &str = ".render.json";
-/// How long a run waits before asking the service again, in milliseconds.
-const FIRST_WAIT_MS: u64 = 500;
 /// Storage keys of the templates runs pinned start with this.
 const RUN_PREFIX: &str = "run/";
 const GENERATED_TAG: &str = "document-generated";
@@ -217,34 +216,21 @@ struct Checkpoint {
 #[derive(Clone, Default, Deserialize, Serialize)]
 #[serde(default)]
 struct Job {
-    stage: JobStage,
-    /// The job's finalized run output.
+    /// The job's finalized run output, once it is written.
     artifact: Option<String>,
-    /// Times it was sent; each send has its own delivery key.
+    /// Exchange keys spent on it; each send after an unknown outcome takes
+    /// a new one.
     attempts: u32,
-    bytes: u64,
-    sha256: String,
-    /// The finished document, fetched into an input artifact.
+    /// The finished document, an input artifact of the run.
     document: Option<String>,
+    bytes: u64,
 }
 
-#[derive(Clone, Copy, Default, Deserialize, Serialize, PartialEq, Eq)]
-#[serde(rename_all = "snake_case")]
-enum JobStage {
-    /// Writing the job as a run output.
-    #[default]
-    Write,
-    Send,
-    Wait,
-    /// Fetching the document and writing it where it belongs.
-    Collect,
-}
-
-/// Where a job stands after a step: still going, its document in hand, or
-/// failed with a reason for the person.
+/// Where a job stands after a step: still going, its document (an input
+/// artifact, and its size) in hand, or failed with a reason for the person.
 enum Progress {
     Going,
-    Document(Vec<u8>),
+    Document(String, u64),
     Failed(String),
 }
 
@@ -454,7 +440,7 @@ fn job_name(template: &Template, position: Option<u64>) -> String {
     }
 }
 
-/// The key a job has at the service: unique to the run and the record.
+/// The key of a job's exchanges: unique to the run and the record.
 fn job_key(request: &OperationRequest, position: Option<u64>) -> String {
     match position {
         Some(position) => format!("{}-{}", request.run_id, position + 1),
@@ -462,9 +448,9 @@ fn job_key(request: &OperationRequest, position: Option<u64>) -> String {
     }
 }
 
-/// Moves a job on by one step. `bytes` is what [`JobStage::Write`] appends
-/// to the job's run output before finalizing it; a document comes back
-/// once it is fetched.
+/// Moves a job on by one step. `bytes` is what the first steps append to
+/// the job's run output before finalizing it; the document comes back once
+/// the service has answered with it.
 #[allow(clippy::too_many_arguments)]
 fn advance(
     request: &OperationRequest,
@@ -476,66 +462,36 @@ fn advance(
     offset: &mut usize,
     wait: &mut Option<u64>,
 ) -> Result<Progress, String> {
-    match job.stage {
-        JobStage::Write => {
-            if append(
-                name,
-                "application/json",
-                &request.batch_key,
-                &bytes(),
-                offset,
-            )? {
-                job.artifact = Some(artifacts::finalize_output(name)?);
-                job.stage = JobStage::Send;
-            }
-        }
-        JobStage::Send => {
-            let artifact = job.artifact.clone().ok_or("the job has no artifact")?;
-            match service.submit(key, &artifact, job.attempts)? {
-                Sent::Accepted => {
-                    job.stage = JobStage::Wait;
-                    *wait = Some(FIRST_WAIT_MS);
-                }
-                Sent::Later(ms) => {
-                    job.attempts += 1;
-                    *wait = Some(ms);
-                }
-                Sent::Refused(reason) => return Ok(Progress::Failed(reason)),
-            }
-        }
-        JobStage::Wait => match service.status(key)? {
-            Status::Pending(ms) => *wait = Some(ms),
-            Status::Done { bytes, sha256 } => {
-                if bytes > service::MAX_DOCUMENT_BYTES {
-                    return Ok(Progress::Failed(
-                        "The document is larger than 16 MiB.".into(),
-                    ));
-                }
-                job.bytes = bytes;
-                job.sha256 = sha256;
-                job.stage = JobStage::Collect;
-            }
-            Status::Failed(reason) => return Ok(Progress::Failed(reason)),
-            Status::Missing => {
-                job.attempts += 1;
-                job.stage = JobStage::Send;
-            }
-        },
-        JobStage::Collect => {
-            if job.document.is_none() {
-                match service.fetch(key, job.bytes, &job.sha256)? {
-                    Some(document) => job.document = Some(document),
-                    None => {
-                        *wait = Some(5_000);
-                        return Ok(Progress::Going);
-                    }
-                }
-            }
-            let document = job.document.clone().unwrap_or_default();
-            return Ok(Progress::Document(service::read_input(&document)?));
-        }
+    if let Some(document) = &job.document {
+        return Ok(Progress::Document(document.clone(), job.bytes));
     }
-    Ok(Progress::Going)
+    let Some(artifact) = job.artifact.clone() else {
+        if append(
+            name,
+            "application/json",
+            &request.batch_key,
+            &bytes(),
+            offset,
+        )? {
+            job.artifact = Some(artifacts::finalize_output(name)?);
+        }
+        return Ok(Progress::Going);
+    };
+    match service.render(&format!("{key}-{}", job.attempts), &artifact)? {
+        Rendered::Document { artifact, bytes } => {
+            job.document = Some(artifact.clone());
+            job.bytes = bytes;
+            Ok(Progress::Document(artifact, bytes))
+        }
+        Rendered::Retry { after_ms, new_key } => {
+            if new_key {
+                job.attempts += 1;
+            }
+            *wait = Some(after_ms);
+            Ok(Progress::Going)
+        }
+        Rendered::Failed(reason) => Ok(Progress::Failed(reason)),
+    }
 }
 
 /// The part of `piece` this batch appends, given what earlier batches
@@ -875,87 +831,79 @@ fn step(
                 &mut checkpoint.wait,
             )?;
             checkpoint.job = Some(job);
-            let bytes = match progress {
+            let failed = |checkpoint: &mut Checkpoint, reason: &str| {
+                checkpoint.results.push(RecordResult {
+                    record_id: captured.record_id.clone(),
+                    position: captured.position,
+                    status: "failed".into(),
+                    reason: Some(truncate(reason, MAX_REASON_CHARS)),
+                    fingerprint: Some(captured.fingerprint.clone()),
+                    ..Default::default()
+                });
+                next_record(checkpoint, input.output);
+            };
+            let (document, bytes) = match progress {
                 Progress::Going => return Ok(false),
                 Progress::Failed(reason) => {
-                    checkpoint.results.push(RecordResult {
-                        record_id: captured.record_id.clone(),
-                        position: captured.position,
-                        status: "failed".into(),
-                        reason: Some(truncate(&reason, MAX_REASON_CHARS)),
-                        fingerprint: Some(captured.fingerprint.clone()),
-                        ..Default::default()
-                    });
-                    next_record(checkpoint, input.output);
+                    failed(checkpoint, &reason);
                     return Ok(false);
                 }
-                Progress::Document(bytes) => bytes,
+                Progress::Document(document, bytes) => (document, bytes),
             };
-            let written = match input.output {
-                Output::Individual => {
-                    let name = document_name(template, captured.position);
-                    let done = append(
-                        &name,
-                        "application/pdf",
-                        key,
-                        &bytes,
-                        &mut checkpoint.offset,
-                    )?;
-                    if done {
-                        let artifact_id = artifacts::finalize_output(&name)?;
-                        let mut result = rendered_result(&captured, &name, outcome.missing);
-                        result.artifact_id = Some(artifact_id.clone());
-                        if let Some(attribute) = &template.attach_to {
-                            match attach(
-                                &captured.record_id,
-                                attribute,
-                                checkpoint.context_id.as_deref(),
-                                &artifact_id,
-                                &file_name(&outcome.title),
-                            ) {
-                                Ok(file_id) => result.attached_file = Some(file_id),
-                                Err(error) => {
-                                    let message = format!("Not saved to `{attribute}`: {error}");
-                                    result.attachment_error =
-                                        Some(truncate(&message, MAX_REASON_CHARS));
-                                }
-                            }
+            let name = document_name(template, captured.position);
+            if input.output == Output::Individual {
+                let artifact_id = artifacts::publish_input(&document, &name)?;
+                let mut result = rendered_result(&captured, &name, outcome.missing);
+                result.artifact_id = Some(artifact_id.clone());
+                if let Some(attribute) = &template.attach_to {
+                    match attach(
+                        &captured.record_id,
+                        attribute,
+                        checkpoint.context_id.as_deref(),
+                        &artifact_id,
+                        &file_name(&outcome.title),
+                    ) {
+                        Ok(file_id) => result.attached_file = Some(file_id),
+                        Err(error) => {
+                            let message = format!("Not saved to `{attribute}`: {error}");
+                            result.attachment_error = Some(truncate(&message, MAX_REASON_CHARS));
                         }
-                        checkpoint.results.push(result);
-                        let index = checkpoint.results.len() - 1;
-                        annotate(
-                            request,
-                            input,
-                            &mut checkpoint.results,
-                            &[index],
-                            &artifact_id,
-                        );
                     }
-                    done
                 }
-                _ => {
-                    let name = document_name(template, captured.position);
-                    // The entry is computed from the archive as it was
-                    // before this record, however many batches write it.
-                    let mut zip = checkpoint.zip.clone();
-                    let entry = zip.entry(&name, &bytes)?;
-                    let done = append(
-                        &zip_name(template),
-                        "application/zip",
-                        key,
-                        &entry,
-                        &mut checkpoint.offset,
-                    )?;
-                    if done {
-                        checkpoint.zip = zip;
-                        checkpoint
-                            .results
-                            .push(rendered_result(&captured, &name, outcome.missing));
-                    }
-                    done
-                }
-            };
-            if written {
+                checkpoint.results.push(result);
+                let index = checkpoint.results.len() - 1;
+                annotate(
+                    request,
+                    input,
+                    &mut checkpoint.results,
+                    &[index],
+                    &artifact_id,
+                );
+                next_record(checkpoint, input.output);
+                return Ok(false);
+            }
+            // A ZIP holds the documents themselves, so their bytes pass
+            // through the component.
+            if bytes > service::MAX_DOCUMENT_BYTES {
+                failed(checkpoint, "The document is larger than 16 MiB.");
+                return Ok(false);
+            }
+            let bytes = service::read_input(&document, service::MAX_DOCUMENT_BYTES)?;
+            // The entry is computed from the archive as it was before this
+            // record, however many batches write it.
+            let mut zip = checkpoint.zip.clone();
+            let entry = zip.entry(&name, &bytes)?;
+            if append(
+                &zip_name(template),
+                "application/zip",
+                key,
+                &entry,
+                &mut checkpoint.offset,
+            )? {
+                checkpoint.zip = zip;
+                checkpoint
+                    .results
+                    .push(rendered_result(&captured, &name, outcome.missing));
                 next_record(checkpoint, input.output);
             }
             Ok(false)
@@ -976,7 +924,7 @@ fn step(
                 }
                 return Ok(false);
             }
-            // The combined job: close it, send it, and collect the PDF.
+            // The combined job: close it, send it, and publish the PDF.
             let service = Service::configured(&request.configuration)?;
             let mut job = checkpoint.job.clone().unwrap_or_default();
             let progress = advance(
@@ -1007,19 +955,11 @@ fn step(
                     checkpoint.offset = 0;
                     checkpoint.phase = Phase::Report;
                 }
-                Progress::Document(bytes) => {
+                Progress::Document(document, _) => {
                     let name = combined_name(template);
-                    if append(
-                        &name,
-                        "application/pdf",
-                        &request.batch_key,
-                        &bytes,
-                        &mut checkpoint.offset,
-                    )? {
-                        let artifact_id = artifacts::finalize_output(&name)?;
-                        checkpoint.job = None;
-                        finished_output(checkpoint, &name, artifact_id);
-                    }
+                    let artifact_id = artifacts::publish_input(&document, &name)?;
+                    checkpoint.job = None;
+                    finished_output(checkpoint, &name, artifact_id);
                 }
             }
             Ok(false)

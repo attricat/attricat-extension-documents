@@ -1,14 +1,14 @@
 {
   "manifest_version": 1,
   "name": "Documents",
-  "version": "0.8.0",
+  "version": "0.9.0",
   "description": "PDF documents from records: datasheets, summaries and lists generated from templates, one per record, as a ZIP archive or as one combined PDF.",
   "icons": {
     "48": "assets/icon-48.svg"
   },
   "attricat": {
     "id": "attricat-documents",
-    "host_api": ">=1.6.0, <2.0.0"
+    "host_api": ">=1.7.0, <2.0.0"
   },
   "permissions": [
     "attricat.read",
@@ -34,15 +34,17 @@
   "host_permissions": [
     {
       "id": "render",
-      "matches": [
-        "https://render.mock.test/v1/*"
+      "host_from": "render_url",
+      "paths": [
+        "/v1/*"
       ],
+      "private_destinations": true,
       "methods": [
-        "GET",
-        "PUT"
+        "POST"
       ],
-      "max_transfer_bytes": 16777216,
-      "timeout_ms": 30000
+      "idempotent_delivery": true,
+      "max_transfer_bytes": 67108864,
+      "timeout_ms": 60000
     }
   ],
   "configuration": {
@@ -56,9 +58,9 @@
       "properties": {
         "render_url": {
           "type": "string",
-          "pattern": "^https://",
+          "pattern": "^https://[^/?#@\\s]+$",
           "maxLength": 200,
-          "description": "Address of the render service that sets the documents, such as an attricat-render container. Its token is the render_token secret."
+          "description": "Origin of the render service that sets the documents, such as https://render.example.com or an attricat-render container on a private network (https://host:port, no path). An administrator approves it on the Permissions tab; its token is the render_token secret."
         }
       }
     }
