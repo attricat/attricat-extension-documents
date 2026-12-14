@@ -4,7 +4,7 @@
 //! every saved value, columns side by side and boxes) whose text holds
 //! [`Inline`] fields.
 //!
-//! Templates saved by Documents 0.6.0 and earlier have a text body instead,
+//! Templates saved by Documents 0.5.0 and earlier have a text body instead,
 //! which [`blocks`] reads into the same tree:
 //!
 //! ```text
@@ -60,7 +60,7 @@ pub struct Template {
     /// The page title; when it comes out empty the record's ID is used.
     #[serde(default)]
     pub title: String,
-    /// A template's content as text, from Documents 0.6.0 and earlier; used
+    /// A template's content as text, from Documents 0.5.0 and earlier; used
     /// only when it has no `content`.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub body: String,
@@ -272,7 +272,7 @@ fn separator(line: &str) -> Option<Vec<CellAlign>> {
         .collect()
 }
 
-/// Reads a text body (Documents 0.6.0 and earlier) into blocks, with every
+/// Reads a text body (Documents 0.5.0 and earlier) into blocks, with every
 /// mark checked. A blank line ends a paragraph, as in the editor: the space
 /// between blocks is the layout's.
 pub fn blocks(body: &str) -> Result<Vec<Block>, String> {

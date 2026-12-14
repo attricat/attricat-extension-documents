@@ -3,7 +3,7 @@
  * starts (server/core/src/template.rs); keep the two in step.
  *
  * A template's content is a tree of blocks. Templates saved by Documents
- * 0.6.0 and earlier have a text body instead, which the editor reads into
+ * 0.5.0 and earlier have a text body instead, which the editor reads into
  * blocks (app/document.ts) and the server reads the same way. */
 import builtinTemplates from '../templates/builtins.json';
 
@@ -34,7 +34,7 @@ export type Template = {
   name: string;
   title?: string;
   content?: Block[];
-  /* The text body of a template saved by Documents 0.6.0 or earlier. */
+  /* The text body of a template saved by Documents 0.5.0 or earlier. */
   body?: string;
   page_size?: PageSize;
   /* The code of a file attribute that keeps each record's document. */

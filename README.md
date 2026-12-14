@@ -27,11 +27,11 @@ Attricat. Start it first, with a token of your choosing.
    destination (the host and port of `render_url`) on the **Permissions**
    tab, and enable the extension.
 
-It needs host API 1.7 (Attricat with `transfer.exchange-v1`). Documents 0.8.0
-talked to the service with host API 1.6 and polled it between batches;
-0.7.0 and earlier set PDFs inside the extension and make no network
-requests; 0.4.0 runs on host API 1.5, without field suggestions from a
-blueprint, and 0.3.0 on host API 1.4, without the record picker either.
+It needs extension host API 1.7, which Attricat 1.44.0 does not have yet.
+Documents 0.5.0 runs on Attricat 1.44.0 (host API 1.6): it sets PDFs inside
+the extension, without columns and boxes, and makes no network requests;
+0.4.0 runs on host API 1.5, without field suggestions from a blueprint, and
+0.3.0 on host API 1.4, without the record picker either.
 
 The service may be on a public host or a private network (an RFC 1918,
 shared or loopback address); a private one needs its certificate's
@@ -170,7 +170,7 @@ and in `report.json`. ZIP and combined output save nothing to records.
 
 The application saves a template's content as blocks (headings, paragraphs,
 lines, tables, all values, columns and boxes) in the extension's storage.
-Templates saved by Documents 0.6.0 or earlier were saved as text, with
+Templates saved by Documents 0.5.0 or earlier were saved as text, with
 `# Heading`, `---`, `| table | rows |` and `{{ record.values }}` lines; they
 print as before, and are saved as blocks the next time someone saves them.
 
@@ -232,7 +232,7 @@ https://render.mock.test:9443/v1/render -o sample.pdf`.
 | Templates and their blocks, value formatting, a record's document as Typst markup and the render jobs that carry it, and the ZIP writer: host-independent, tested natively | `server/core` |
 | The `generate-documents` operation on `attricat:host@1.7.0`, and the render service it talks to (`service.rs`) | `server/component` |
 | The generate dialog (native UI), where templates are kept, and the texts in English and Polish | `client` |
-| The Document templates application (Frame UI, Preact and ProseMirror): the editor's schema and its conversion to and from blocks (and from 0.6.0's text) are in `document.ts`, the preview's value formatting in `sample.ts`, field suggestions in `suggestions.ts` | `client/app` |
+| The Document templates application (Frame UI, Preact and ProseMirror): the editor's schema and its conversion to and from blocks (and from 0.5.0's text) are in `document.ts`, the preview's value formatting in `sample.ts`, field suggestions in `suggestions.ts` | `client/app` |
 | The built-in templates, read by both the server and the UI | `templates/builtins.json` |
 | Browser and API checks against a running Attricat | `e2e/verify.mjs` |
 
@@ -260,7 +260,7 @@ service's token, and approve the destination `render.mock.test:443`
 
 The template checks exist twice: `server/core/src/template.rs` decides, and
 `client/templates.ts` repeats them so the editor can point at a mistake while
-someone types. Likewise, `client/app/document.ts` reads 0.6.0's text the
+someone types. Likewise, `client/app/document.ts` reads 0.5.0's text the
 way `template::blocks` parses it, `client/app/Preview.tsx` draws blocks as
 `render.rs` sets them, and `client/library.ts` picks templates
 the way `template::resolve` does, and `client/app/sample.ts` prints values
@@ -277,7 +277,7 @@ signed-in owner's session file:
 
 ```sh
 ATTRICAT_URL=http://127.0.0.1:<web-port> ATTRICAT_SESSION_FILE=.session \
-  ATTRICAT_ARCHIVE=dist/attricat-documents-0.9.0.tar.zst just e2e
+  ATTRICAT_ARCHIVE=dist/attricat-documents-0.6.0.tar.zst just e2e
 ```
 
 ## License

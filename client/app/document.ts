@@ -18,7 +18,7 @@
  * Columns hold blocks and boxes; boxes hold blocks. So columns are never
  * inside columns, nor boxes inside boxes, as the server requires.
  *
- * Templates saved by Documents 0.6.0 and earlier have a text body, which
+ * Templates saved by Documents 0.5.0 and earlier have a text body, which
  * `parseBody` reads (as server/core/src/template.rs, `blocks`, does). */
 import { Fragment, Schema, Slice, type Node } from 'prosemirror-model';
 import { tableNodes } from 'prosemirror-tables';
@@ -225,7 +225,7 @@ const tableOf = (header: string[] | null, aligns: Align[], rows: string[][]): No
 
 const isRule = (line: string) => /^-{3,}$/.test(line);
 
-/* A text body (Documents 0.6.0 and earlier) as an editor document. */
+/* A text body (Documents 0.5.0 and earlier) as an editor document. */
 export const parseBody = (body: string): Node => {
   const { paragraph, heading, rule, all_values, hard_break } = bodySchema.nodes;
   const blocks: Node[] = [];
