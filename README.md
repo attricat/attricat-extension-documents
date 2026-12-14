@@ -27,8 +27,8 @@ Attricat. Start it first, with a token of your choosing.
    destination (the host and port of `render_url`) on the **Permissions**
    tab, and enable the extension.
 
-It needs extension host API 1.7, which Attricat 1.44.0 does not have yet.
-Documents 0.5.0 runs on Attricat 1.44.0 (host API 1.6): it sets PDFs inside
+It needs extension host API 1.7, which Attricat 1.45.0 introduced.
+Documents 0.5.0 runs on host API 1.6 (Attricat 1.44.0): it sets PDFs inside
 the extension, without columns and boxes, and makes no network requests;
 0.4.0 runs on host API 1.5, without field suggestions from a blueprint, and
 0.3.0 on host API 1.4, without the record picker either.
@@ -277,7 +277,7 @@ signed-in owner's session file:
 
 ```sh
 ATTRICAT_URL=http://127.0.0.1:<web-port> ATTRICAT_SESSION_FILE=.session \
-  ATTRICAT_ARCHIVE=dist/attricat-documents-0.6.0.tar.zst just e2e
+  ATTRICAT_ARCHIVE=dist/attricat-documents-0.6.1.tar.zst just e2e
 ```
 
 ## License

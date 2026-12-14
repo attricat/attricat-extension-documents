@@ -9,14 +9,14 @@ importers:
   .:
     dependencies:
       '@attricat/extension':
-        specifier: https://github.com/attricat/attricat-extension-sdk/releases/download/v0.1.7/attricat-extension-0.1.7.tgz
-        version: https://github.com/attricat/attricat-extension-sdk/releases/download/v0.1.7/attricat-extension-0.1.7.tgz(@attricat/ui-kit@https://github.com/attricat/attricat-extension-sdk/releases/download/v0.1.7/attricat-ui-kit-1.0.0.tgz(@preact/signals-core@1.15.0)(@preact/signals@1.3.4(preact@10.29.8))(preact@10.29.8))(@preact/signals-core@1.15.0)(@preact/signals@1.3.4(preact@10.29.8))(preact@10.29.8)(vite@7.3.7)
+        specifier: https://github.com/attricat/attricat-extension-sdk/releases/download/v0.1.8/attricat-extension-0.1.8.tgz
+        version: https://github.com/attricat/attricat-extension-sdk/releases/download/v0.1.8/attricat-extension-0.1.8.tgz(@attricat/ui-kit@https://github.com/attricat/attricat-extension-sdk/releases/download/v0.1.8/attricat-ui-kit-1.0.0.tgz(@preact/signals-core@1.15.0)(@preact/signals@1.3.4(preact@10.29.8))(preact@10.29.8))(@preact/signals-core@1.15.0)(@preact/signals@1.3.4(preact@10.29.8))(preact@10.29.8)(vite@7.3.7)
       '@attricat/frame-theme':
-        specifier: https://github.com/attricat/attricat-extension-sdk/releases/download/v0.1.7/attricat-frame-theme-0.1.0.tgz
-        version: https://github.com/attricat/attricat-extension-sdk/releases/download/v0.1.7/attricat-frame-theme-0.1.0.tgz
+        specifier: https://github.com/attricat/attricat-extension-sdk/releases/download/v0.1.8/attricat-frame-theme-0.1.0.tgz
+        version: https://github.com/attricat/attricat-extension-sdk/releases/download/v0.1.8/attricat-frame-theme-0.1.0.tgz
       '@attricat/ui-kit':
-        specifier: https://github.com/attricat/attricat-extension-sdk/releases/download/v0.1.7/attricat-ui-kit-1.0.0.tgz
-        version: https://github.com/attricat/attricat-extension-sdk/releases/download/v0.1.7/attricat-ui-kit-1.0.0.tgz(@preact/signals-core@1.15.0)(@preact/signals@1.3.4(preact@10.29.8))(preact@10.29.8)
+        specifier: https://github.com/attricat/attricat-extension-sdk/releases/download/v0.1.8/attricat-ui-kit-1.0.0.tgz
+        version: https://github.com/attricat/attricat-extension-sdk/releases/download/v0.1.8/attricat-ui-kit-1.0.0.tgz(@preact/signals-core@1.15.0)(@preact/signals@1.3.4(preact@10.29.8))(preact@10.29.8)
       preact:
         specifier: ^10.26.4
         version: 10.29.8
@@ -60,9 +60,9 @@ importers:
 
 packages:
 
-  '@attricat/extension@https://github.com/attricat/attricat-extension-sdk/releases/download/v0.1.7/attricat-extension-0.1.7.tgz':
-    resolution: {integrity: sha512-gCTJTIgdOfNxNqQ7w+LDZJWU8TUijRh0A6bMDRClRs591Ac7axppSty1S+7AH8dxE2E2Ka0zaWVXXTtONsfpwQ==, tarball: https://github.com/attricat/attricat-extension-sdk/releases/download/v0.1.7/attricat-extension-0.1.7.tgz}
-    version: 0.1.7
+  '@attricat/extension@https://github.com/attricat/attricat-extension-sdk/releases/download/v0.1.8/attricat-extension-0.1.8.tgz':
+    resolution: {integrity: sha512-kLtSrBhVtI5y6DwZ2bBREbqmwLExB86MMIDIeX7rM5YsAEqf2UxDkAb1BrQQc6bH3P0YTbnCO4wNsyO93vUnGw==, tarball: https://github.com/attricat/attricat-extension-sdk/releases/download/v0.1.8/attricat-extension-0.1.8.tgz}
+    version: 0.1.8
     engines: {node: '>=24'}
     hasBin: true
     peerDependencies:
@@ -73,8 +73,8 @@ packages:
       vite:
         optional: true
 
-  '@attricat/frame-theme@https://github.com/attricat/attricat-extension-sdk/releases/download/v0.1.7/attricat-frame-theme-0.1.0.tgz':
-    resolution: {integrity: sha512-Yg+6qDsCUae9TbpfE2doXHwBBRcWEr/kqNdZWCiG/I50A4vYIPa5icbpfFLRbfOptf31bBe6GKaDy88fDxbK0w==, tarball: https://github.com/attricat/attricat-extension-sdk/releases/download/v0.1.7/attricat-frame-theme-0.1.0.tgz}
+  '@attricat/frame-theme@https://github.com/attricat/attricat-extension-sdk/releases/download/v0.1.8/attricat-frame-theme-0.1.0.tgz':
+    resolution: {integrity: sha512-Yg+6qDsCUae9TbpfE2doXHwBBRcWEr/kqNdZWCiG/I50A4vYIPa5icbpfFLRbfOptf31bBe6GKaDy88fDxbK0w==, tarball: https://github.com/attricat/attricat-extension-sdk/releases/download/v0.1.8/attricat-frame-theme-0.1.0.tgz}
     version: 0.1.0
     engines: {node: '>=24'}
     peerDependencies:
@@ -83,8 +83,8 @@ packages:
       '@mui/material':
         optional: true
 
-  '@attricat/ui-kit@https://github.com/attricat/attricat-extension-sdk/releases/download/v0.1.7/attricat-ui-kit-1.0.0.tgz':
-    resolution: {integrity: sha512-7eeTSA/7pX29e+l5h9NT7misuP+ZWTIP9JJ8bxZ2lAo1BkK0oGvQf/t9/ozwuTkf5GC6sFtxaMZt6nbtM82wQA==, tarball: https://github.com/attricat/attricat-extension-sdk/releases/download/v0.1.7/attricat-ui-kit-1.0.0.tgz}
+  '@attricat/ui-kit@https://github.com/attricat/attricat-extension-sdk/releases/download/v0.1.8/attricat-ui-kit-1.0.0.tgz':
+    resolution: {integrity: sha512-7eeTSA/7pX29e+l5h9NT7misuP+ZWTIP9JJ8bxZ2lAo1BkK0oGvQf/t9/ozwuTkf5GC6sFtxaMZt6nbtM82wQA==, tarball: https://github.com/attricat/attricat-extension-sdk/releases/download/v0.1.8/attricat-ui-kit-1.0.0.tgz}
     version: 1.0.0
     engines: {node: '>=24'}
     peerDependencies:
@@ -883,9 +883,9 @@ packages:
 
 snapshots:
 
-  '@attricat/extension@https://github.com/attricat/attricat-extension-sdk/releases/download/v0.1.7/attricat-extension-0.1.7.tgz(@attricat/ui-kit@https://github.com/attricat/attricat-extension-sdk/releases/download/v0.1.7/attricat-ui-kit-1.0.0.tgz(@preact/signals-core@1.15.0)(@preact/signals@1.3.4(preact@10.29.8))(preact@10.29.8))(@preact/signals-core@1.15.0)(@preact/signals@1.3.4(preact@10.29.8))(preact@10.29.8)(vite@7.3.7)':
+  '@attricat/extension@https://github.com/attricat/attricat-extension-sdk/releases/download/v0.1.8/attricat-extension-0.1.8.tgz(@attricat/ui-kit@https://github.com/attricat/attricat-extension-sdk/releases/download/v0.1.8/attricat-ui-kit-1.0.0.tgz(@preact/signals-core@1.15.0)(@preact/signals@1.3.4(preact@10.29.8))(preact@10.29.8))(@preact/signals-core@1.15.0)(@preact/signals@1.3.4(preact@10.29.8))(preact@10.29.8)(vite@7.3.7)':
     dependencies:
-      '@attricat/ui-kit': https://github.com/attricat/attricat-extension-sdk/releases/download/v0.1.7/attricat-ui-kit-1.0.0.tgz(@preact/signals-core@1.15.0)(@preact/signals@1.3.4(preact@10.29.8))(preact@10.29.8)
+      '@attricat/ui-kit': https://github.com/attricat/attricat-extension-sdk/releases/download/v0.1.8/attricat-ui-kit-1.0.0.tgz(@preact/signals-core@1.15.0)(@preact/signals@1.3.4(preact@10.29.8))(preact@10.29.8)
       '@quilted/threads': 4.1.0(@preact/signals-core@1.15.0)
       '@remote-dom/core': 1.12.1(@preact/signals-core@1.15.0)(preact@10.29.8)
       '@remote-dom/preact': 1.3.1(@preact/signals-core@1.15.0)(@preact/signals@1.3.4(preact@10.29.8))(preact@10.29.8)
@@ -896,9 +896,9 @@ snapshots:
       - '@preact/signals'
       - '@preact/signals-core'
 
-  '@attricat/frame-theme@https://github.com/attricat/attricat-extension-sdk/releases/download/v0.1.7/attricat-frame-theme-0.1.0.tgz': {}
+  '@attricat/frame-theme@https://github.com/attricat/attricat-extension-sdk/releases/download/v0.1.8/attricat-frame-theme-0.1.0.tgz': {}
 
-  '@attricat/ui-kit@https://github.com/attricat/attricat-extension-sdk/releases/download/v0.1.7/attricat-ui-kit-1.0.0.tgz(@preact/signals-core@1.15.0)(@preact/signals@1.3.4(preact@10.29.8))(preact@10.29.8)':
+  '@attricat/ui-kit@https://github.com/attricat/attricat-extension-sdk/releases/download/v0.1.8/attricat-ui-kit-1.0.0.tgz(@preact/signals-core@1.15.0)(@preact/signals@1.3.4(preact@10.29.8))(preact@10.29.8)':
     dependencies:
       '@remote-dom/core': 1.12.1(@preact/signals-core@1.15.0)(preact@10.29.8)
       '@remote-dom/preact': 1.3.1(@preact/signals-core@1.15.0)(@preact/signals@1.3.4(preact@10.29.8))(preact@10.29.8)
