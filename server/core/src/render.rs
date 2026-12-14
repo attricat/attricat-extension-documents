@@ -1,21 +1,17 @@
-//! Laying a record out as a PDF from a template, with Typst.
+//! A record's document as Typst markup, and the render jobs that carry it
+//! to a render service (attricat-render's protocol v1).
 //!
 //! A template becomes Typst markup ([`markup`]) in which every piece of
 //! text, the template's and the record's alike, is a string literal, so no
-//! value can change the layout. Typst then sets the page and writes the PDF.
+//! value can change the layout. The service sets it in IBM Plex Sans, whose
+//! semibold face Typst names "IBM Plex Sans SmBld".
 //!
-//! The same template and values always give the same bytes, so a replayed
-//! operation batch appends an identical piece.
+//! The same template and values always give the same markup and the same
+//! job bytes, so a replayed operation batch appends an identical piece.
 
 use std::fmt::Write;
 
-use typst::diag::{FileError, FileResult};
-use typst::foundations::{Bytes, Datetime, Duration, Smart};
-use typst::syntax::{FileId, RootedPath, Source, VirtualPath, VirtualRoot};
-use typst::text::{Font, FontBook};
-use typst::utils::LazyHash;
-use typst::{Library, LibraryExt, World};
-use typst_layout::PagedDocument;
+use serde_json::{Value, json};
 
 use crate::template::{
     Block, CellAlign, Inline, PageFormat, RECORD_FINGERPRINT, RECORD_ID, RECORD_VALUES, Template,
@@ -24,11 +20,8 @@ use crate::template::{
 
 /// What a field without a saved value prints in the body.
 const PLACEHOLDER: &str = "-";
-
-const FONTS: &[&[u8]] = &[
-    include_bytes!("../fonts/IBMPlexSans-Regular.ttf"),
-    include_bytes!("../fonts/IBMPlexSans-SemiBold.ttf"),
-];
+/// The file a job's markup is sent as.
+const MAIN: &str = "main.typ";
 
 /// The page set-up and styles every document shares. Sizes are the ones
 /// the editor and the preview draw (client/app/styles.ts). The semibold
@@ -281,91 +274,150 @@ pub fn markup(template: &Template, values: &dyn Values) -> (String, Outcome) {
     (writer.out, Outcome { title, missing })
 }
 
-/// The files Typst may read: the document's markup and the bundled fonts.
-struct Sandbox {
-    library: LazyHash<Library>,
-    book: LazyHash<FontBook>,
-    fonts: Vec<Font>,
-    main: Source,
+/// One document of a render job: its markup as the job's main file.
+pub fn job_document(markup: &str) -> Value {
+    json!({ "source": { "main": MAIN, "files": { MAIN: markup } } })
 }
 
-impl World for Sandbox {
-    fn library(&self) -> &LazyHash<Library> {
-        &self.library
-    }
-    fn book(&self) -> &LazyHash<FontBook> {
-        &self.book
-    }
-    fn main(&self) -> FileId {
-        self.main.id()
-    }
-    fn source(&self, id: FileId) -> FileResult<Source> {
-        if id == self.main.id() {
-            Ok(self.main.clone())
-        } else {
-            Err(FileError::AccessDenied)
-        }
-    }
-    fn file(&self, _id: FileId) -> FileResult<Bytes> {
-        Err(FileError::AccessDenied)
-    }
-    fn font(&self, index: usize) -> Option<Font> {
-        self.fonts.get(index).cloned()
-    }
-    fn today(&self, _offset: Option<Duration>) -> Option<Datetime> {
-        None
+/// What a job makes of its documents: one PDF titled `title`. `tagged`
+/// adds the structure screen readers use.
+fn job_output(title: &str, tagged: bool) -> Value {
+    json!({ "format": "pdf", "title": title, "tagged": tagged })
+}
+
+/// A job for one record's document.
+pub fn job(markup: &str, title: &str) -> Vec<u8> {
+    json!({ "documents": [job_document(markup)], "output": job_output(title, true) })
+        .to_string()
+        .into_bytes()
+}
+
+/// A combined job is written a record at a time: this start, then each
+/// record's [`job_piece`], then [`job_end`]. Together they are one job
+/// whose documents the service merges in order.
+pub const JOB_START: &str = "{\"documents\":[";
+
+/// A record's document within a combined job: after the first, each one
+/// starts with a comma.
+pub fn job_piece(markup: &str, first: bool) -> String {
+    let document = job_document(markup).to_string();
+    if first {
+        document
+    } else {
+        format!(",{document}")
     }
 }
 
-/// Sets Typst markup as a PDF. `tagged` adds the structure screen readers
-/// use; pages that are merged into another PDF leave it out.
-pub fn typeset(markup: String, tagged: bool) -> Result<Vec<u8>, String> {
-    let fonts: Vec<Font> = FONTS
-        .iter()
-        .flat_map(|data| Font::iter(Bytes::new(*data)))
-        .collect();
-    let path = VirtualPath::new("document.typ").map_err(|error| format!("{error:?}"))?;
-    let world = Sandbox {
-        library: LazyHash::new(Library::default()),
-        book: LazyHash::new(FontBook::from_fonts(&fonts)),
-        fonts,
-        main: Source::new(
-            FileId::new(RootedPath::new(VirtualRoot::Project, path)),
-            markup,
-        ),
-    };
-    let document = typst::compile::<PagedDocument>(&world)
-        .output
-        .map_err(|errors| describe(&errors))?;
-    let options = typst_pdf::PdfOptions {
-        creator: Smart::Custom(Some("Attricat Documents".into())),
-        tagged,
-        ..Default::default()
-    };
-    typst_pdf::pdf(&document, &options).map_err(|errors| describe(&errors))
-}
-
-fn describe(errors: &[typst::diag::SourceDiagnostic]) -> String {
-    let messages: Vec<&str> = errors.iter().map(|error| error.message.as_str()).collect();
-    format!("The document could not be set: {}", messages.join("; "))
-}
-
-/// One record as a whole PDF file.
-pub fn document(template: &Template, values: &dyn Values) -> Result<(Vec<u8>, Outcome), String> {
-    let (markup, outcome) = markup(template, values);
-    Ok((typeset(markup, true)?, outcome))
-}
-
-/// One record's pages, to be merged into a combined PDF.
-pub fn pages(template: &Template, values: &dyn Values) -> Result<(Vec<u8>, Outcome), String> {
-    let (markup, outcome) = markup(template, values);
-    Ok((typeset(markup, false)?, outcome))
+/// The end of a combined job titled `title`.
+pub fn job_end(title: &str) -> String {
+    format!("],\"output\":{}}}", job_output(title, false))
 }
 
 #[cfg(test)]
 mod tests {
+    use typst::diag::{FileError, FileResult};
+    use typst::foundations::{Bytes, Datetime, Duration};
+    use typst::syntax::{FileId, RootedPath, Source, VirtualPath, VirtualRoot};
+    use typst::text::{Font, FontBook};
+    use typst::utils::LazyHash;
+    use typst::{Library, LibraryExt, World};
+    use typst_layout::PagedDocument;
+
     use super::*;
     use crate::template::tests::{sample, template};
+
+    /// The fonts the render service bundles, for setting markup here as it
+    /// would.
+    const FONTS: &[&[u8]] = &[
+        include_bytes!("../fonts/IBMPlexSans-Regular.ttf"),
+        include_bytes!("../fonts/IBMPlexSans-SemiBold.ttf"),
+    ];
+
+    struct Sandbox {
+        library: LazyHash<Library>,
+        book: LazyHash<FontBook>,
+        fonts: Vec<Font>,
+        main: Source,
+    }
+
+    impl World for Sandbox {
+        fn library(&self) -> &LazyHash<Library> {
+            &self.library
+        }
+        fn book(&self) -> &LazyHash<FontBook> {
+            &self.book
+        }
+        fn main(&self) -> FileId {
+            self.main.id()
+        }
+        fn source(&self, id: FileId) -> FileResult<Source> {
+            if id == self.main.id() {
+                Ok(self.main.clone())
+            } else {
+                Err(FileError::AccessDenied)
+            }
+        }
+        fn file(&self, _id: FileId) -> FileResult<Bytes> {
+            Err(FileError::AccessDenied)
+        }
+        fn font(&self, index: usize) -> Option<Font> {
+            self.fonts.get(index).cloned()
+        }
+        fn today(&self, _offset: Option<Duration>) -> Option<Datetime> {
+            None
+        }
+    }
+
+    /// Sets markup as the render service does, or names Typst's errors.
+    fn typeset(markup: String) -> Result<Vec<u8>, String> {
+        let fonts: Vec<Font> = FONTS
+            .iter()
+            .flat_map(|data| Font::iter(Bytes::new(*data)))
+            .collect();
+        let path = VirtualPath::new(MAIN).map_err(|error| format!("{error:?}"))?;
+        let world = Sandbox {
+            library: LazyHash::new(Library::default()),
+            book: LazyHash::new(FontBook::from_fonts(&fonts)),
+            fonts,
+            main: Source::new(
+                FileId::new(RootedPath::new(VirtualRoot::Project, path)),
+                markup,
+            ),
+        };
+        let document = typst::compile::<PagedDocument>(&world)
+            .output
+            .map_err(|errors| format!("{errors:?}"))?;
+        typst_pdf::pdf(&document, &typst_pdf::PdfOptions::default())
+            .map_err(|errors| format!("{errors:?}"))
+    }
+
+    fn document(template: &Template, values: &dyn Values) -> Result<(Vec<u8>, Outcome), String> {
+        let (markup, outcome) = markup(template, values);
+        Ok((typeset(markup)?, outcome))
+    }
+
+    #[test]
+    fn jobs_carry_the_markup_and_a_combined_job_is_one_document_list() {
+        let (markup, outcome) = markup(&template("{{ title }}", "x"), &sample());
+        let one: Value = serde_json::from_slice(&job(&markup, &outcome.title)).unwrap();
+        assert_eq!(
+            one["documents"][0]["source"]["files"]["main.typ"],
+            markup.as_str()
+        );
+        assert_eq!(
+            one["output"],
+            json!({"format": "pdf", "title": "Łożysko 6204", "tagged": true})
+        );
+        let combined = format!(
+            "{JOB_START}{}{}{}",
+            job_piece(&markup, true),
+            job_piece(&markup, false),
+            job_end("Sheet")
+        );
+        let combined: Value = serde_json::from_str(&combined).unwrap();
+        assert_eq!(combined["documents"].as_array().unwrap().len(), 2);
+        assert_eq!(combined["output"]["title"], "Sheet");
+    }
 
     fn count(bytes: &[u8], needle: &str) -> usize {
         bytes

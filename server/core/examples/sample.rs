@@ -1,10 +1,10 @@
-//! Renders a template for sample values:
-//! `cargo run -p attricat-documents-core --example sample -- out.pdf [template] [copies]`.
-//! With a number of copies, they are merged into one PDF as a combined run
-//! writes it.
+//! Writes the render job for a built-in template and sample values:
+//! `cargo run -p attricat-documents-core --example sample -- job.json [template] [copies]`.
+//! With a number of copies, they make one combined job, as a combined run
+//! sends it. Send it to a render service with
+//! `curl -X POST --data-binary @job.json -H "authorization: Bearer $TOKEN" <service>/v1/render -o out.pdf`.
 
-use attricat_documents_core::merge::{MergeState, append, finish};
-use attricat_documents_core::render::{document, pages};
+use attricat_documents_core::render::{JOB_START, job, job_end, job_piece, markup};
 use attricat_documents_core::template::{Values, builtins};
 
 struct Record(Vec<(String, String)>);
@@ -52,21 +52,17 @@ fn main() {
         .find(|template| template.id == id)
         .expect("a built-in template");
     let copies: usize = std::env::args().nth(3).map_or(0, |n| n.parse().unwrap());
-    if copies == 0 {
-        let (bytes, outcome) = document(&template, &record).expect("the template sets");
-        println!("{} bytes, missing {:?}", bytes.len(), outcome.missing);
-        std::fs::write(path, bytes).unwrap();
-        return;
-    }
-    let mut bytes = Vec::new();
-    let mut state = MergeState::default();
-    for _ in 0..copies {
-        let (pdf, _) = pages(&template, &record).expect("the template sets");
-        let (piece, next) = append(&state, &pdf).expect("the pages merge");
-        bytes.extend_from_slice(&piece);
-        state = next;
-    }
-    bytes.extend_from_slice(&finish(&state, &template.name));
-    println!("{} bytes, {} pages", bytes.len(), state.page_count());
+    let (markup, outcome) = markup(&template, &record);
+    let bytes = if copies == 0 {
+        job(&markup, &outcome.title)
+    } else {
+        let mut combined = String::from(JOB_START);
+        for copy in 0..copies {
+            combined.push_str(&job_piece(&markup, copy == 0));
+        }
+        combined.push_str(&job_end(&template.name));
+        combined.into_bytes()
+    };
+    println!("{} bytes, missing {:?}", bytes.len(), outcome.missing);
     std::fs::write(path, bytes).unwrap();
 }

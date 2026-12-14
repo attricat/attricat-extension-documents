@@ -12,13 +12,17 @@
 //! that record with `files.attach.v1`, as the person who started the run.
 //! A refused attachment is that record's failure, never the run's.
 //!
+//! Documents are set by the render service the installation configures
+//! ([`crate::service`]): each record's document is a job sent to it, and a
+//! combined PDF one job holding every record's document. A run waits for a
+//! job between batches (`resume_after_ms`) rather than inside one.
+//!
 //! An output takes at most 65,536 bytes in one batch. A piece that is
-//! larger is rendered again in the following batches, which append the
-//! rest of it from `Checkpoint::offset`.
+//! larger is built again in the following batches, which append the rest
+//! of it from `Checkpoint::offset`.
 
 use std::collections::BTreeSet;
 
-use attricat_documents_core::merge::{self, MergeState};
 use attricat_documents_core::template::{self, Template, Values};
 use attricat_documents_core::zip::ZipState;
 use attricat_documents_core::{format, render};
@@ -29,6 +33,7 @@ use sha2::{Digest, Sha256};
 use crate::attricat::host::outcomes::{Failure, Rejection};
 use crate::attricat::host::{api, artifacts, attricat_data, selection};
 use crate::exports::attricat::host::deferrable_operations::{BatchOutcome, OperationRequest};
+use crate::service::{self, Sent, Service, Status};
 
 const MAX_APPEND_BYTES: usize = 65_536;
 /// What one record may add to the checkpoint while it waits to be rendered.
@@ -40,6 +45,10 @@ const MAX_MISSING_LISTED_BYTES: usize = 120;
 /// Failed records listed on the run page; the counts cover the rest.
 const MAX_LISTED_FAILURES: usize = 20;
 const REPORT_OUTPUT: &str = "report.json";
+/// Render jobs are run outputs too; the dialog does not offer them.
+const JOB_SUFFIX: &str = ".render.json";
+/// How long a run waits before asking the service again, in milliseconds.
+const FIRST_WAIT_MS: u64 = 500;
 /// Storage keys of the templates runs pinned start with this.
 const RUN_PREFIX: &str = "run/";
 const GENERATED_TAG: &str = "document-generated";
@@ -194,9 +203,49 @@ struct Checkpoint {
     offset: usize,
     results: Vec<RecordResult>,
     zip: ZipState,
-    /// The combined PDF so far.
-    pdf: MergeState,
+    /// The render job of the current record, or of the combined PDF.
+    job: Option<Job>,
+    /// Whether the combined job has its first document.
+    combined_started: bool,
     combined_artifact: Option<String>,
+    /// How long to wait before the next batch; never saved.
+    #[serde(skip)]
+    wait: Option<u64>,
+}
+
+/// A render job on its way through the service.
+#[derive(Clone, Default, Deserialize, Serialize)]
+#[serde(default)]
+struct Job {
+    stage: JobStage,
+    /// The job's finalized run output.
+    artifact: Option<String>,
+    /// Times it was sent; each send has its own delivery key.
+    attempts: u32,
+    bytes: u64,
+    sha256: String,
+    /// The finished document, fetched into an input artifact.
+    document: Option<String>,
+}
+
+#[derive(Clone, Copy, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+enum JobStage {
+    /// Writing the job as a run output.
+    #[default]
+    Write,
+    Send,
+    Wait,
+    /// Fetching the document and writing it where it belongs.
+    Collect,
+}
+
+/// Where a job stands after a step: still going, its document in hand, or
+/// failed with a reason for the person.
+enum Progress {
+    Going,
+    Document(Vec<u8>),
+    Failed(String),
 }
 
 fn parse(value: &str, label: &str) -> Result<Value, String> {
@@ -398,6 +447,97 @@ fn combined_name(template: &Template) -> String {
     format!("{}.pdf", template.id)
 }
 
+fn job_name(template: &Template, position: Option<u64>) -> String {
+    match position {
+        Some(position) => format!("{}-{}{JOB_SUFFIX}", template.id, position + 1),
+        None => format!("{}{JOB_SUFFIX}", template.id),
+    }
+}
+
+/// The key a job has at the service: unique to the run and the record.
+fn job_key(request: &OperationRequest, position: Option<u64>) -> String {
+    match position {
+        Some(position) => format!("{}-{}", request.run_id, position + 1),
+        None => format!("{}-combined", request.run_id),
+    }
+}
+
+/// Moves a job on by one step. `bytes` is what [`JobStage::Write`] appends
+/// to the job's run output before finalizing it; a document comes back
+/// once it is fetched.
+#[allow(clippy::too_many_arguments)]
+fn advance(
+    request: &OperationRequest,
+    service: &Service,
+    job: &mut Job,
+    name: &str,
+    key: &str,
+    bytes: impl FnOnce() -> Vec<u8>,
+    offset: &mut usize,
+    wait: &mut Option<u64>,
+) -> Result<Progress, String> {
+    match job.stage {
+        JobStage::Write => {
+            if append(
+                name,
+                "application/json",
+                &request.batch_key,
+                &bytes(),
+                offset,
+            )? {
+                job.artifact = Some(artifacts::finalize_output(name)?);
+                job.stage = JobStage::Send;
+            }
+        }
+        JobStage::Send => {
+            let artifact = job.artifact.clone().ok_or("the job has no artifact")?;
+            match service.submit(key, &artifact, job.attempts)? {
+                Sent::Accepted => {
+                    job.stage = JobStage::Wait;
+                    *wait = Some(FIRST_WAIT_MS);
+                }
+                Sent::Later(ms) => {
+                    job.attempts += 1;
+                    *wait = Some(ms);
+                }
+                Sent::Refused(reason) => return Ok(Progress::Failed(reason)),
+            }
+        }
+        JobStage::Wait => match service.status(key)? {
+            Status::Pending(ms) => *wait = Some(ms),
+            Status::Done { bytes, sha256 } => {
+                if bytes > service::MAX_DOCUMENT_BYTES {
+                    return Ok(Progress::Failed(
+                        "The document is larger than 16 MiB.".into(),
+                    ));
+                }
+                job.bytes = bytes;
+                job.sha256 = sha256;
+                job.stage = JobStage::Collect;
+            }
+            Status::Failed(reason) => return Ok(Progress::Failed(reason)),
+            Status::Missing => {
+                job.attempts += 1;
+                job.stage = JobStage::Send;
+            }
+        },
+        JobStage::Collect => {
+            if job.document.is_none() {
+                match service.fetch(key, job.bytes, &job.sha256)? {
+                    Some(document) => job.document = Some(document),
+                    None => {
+                        *wait = Some(5_000);
+                        return Ok(Progress::Going);
+                    }
+                }
+            }
+            let document = job.document.clone().unwrap_or_default();
+            return Ok(Progress::Document(service::read_input(&document)?));
+        }
+    }
+    Ok(Progress::Going)
+}
+
 /// The part of `piece` this batch appends, given what earlier batches
 /// wrote, and whether that completes the piece.
 fn next_slice(length: usize, offset: usize) -> (std::ops::Range<usize>, bool) {
@@ -421,6 +561,34 @@ fn append(
         artifacts::append_output(name, media_type, batch_key, &piece[range])?;
     }
     Ok(done)
+}
+
+/// The next record, or what comes after the last one.
+fn next_record(checkpoint: &mut Checkpoint, output: Output) {
+    checkpoint.pending = None;
+    checkpoint.job = None;
+    checkpoint.offset = 0;
+    checkpoint.phase = if checkpoint.exhausted {
+        after_capture(checkpoint, output)
+    } else {
+        Phase::Capture
+    };
+}
+
+/// Records the run's one output (a ZIP or a combined PDF) on the records it
+/// holds, then annotates them.
+fn finished_output(checkpoint: &mut Checkpoint, name: &str, artifact_id: String) {
+    for result in checkpoint
+        .results
+        .iter_mut()
+        .filter(|item| item.status == "rendered")
+    {
+        result.artifact_id = Some(artifact_id.clone());
+        result.output_name = Some(name.to_owned());
+    }
+    checkpoint.combined_artifact = Some(artifact_id);
+    checkpoint.offset = 0;
+    checkpoint.phase = Phase::Annotate;
 }
 
 /// Applies the generated-document annotation. A rejected intent is recorded
@@ -665,20 +833,51 @@ fn step(
                 .clone()
                 .ok_or("render step has no captured input")?;
             let key = &request.batch_key;
-            // A combined PDF takes each record's pages as they are merged
-            // into it; a document that cannot be set fails its record.
-            let rendered = match input.output {
-                Output::Combined => {
-                    render::pages(template, &captured).and_then(|(pdf, outcome)| {
-                        merge::append(&checkpoint.pdf, &pdf).map(|merged| (merged, outcome))
-                    })
+            let (markup, outcome) = render::markup(template, &captured);
+            // A combined PDF is one job: each record adds its document, and
+            // the Finalize phase closes and sends it.
+            if input.output == Output::Combined {
+                let first = !checkpoint.combined_started;
+                let mut piece = if first {
+                    render::JOB_START.to_owned()
+                } else {
+                    String::new()
+                };
+                piece.push_str(&render::job_piece(&markup, first));
+                let name = job_name(template, None);
+                if append(
+                    &name,
+                    "application/json",
+                    key,
+                    piece.as_bytes(),
+                    &mut checkpoint.offset,
+                )? {
+                    checkpoint.combined_started = true;
+                    checkpoint.results.push(rendered_result(
+                        &captured,
+                        &combined_name(template),
+                        outcome.missing,
+                    ));
+                    next_record(checkpoint, input.output);
                 }
-                _ => render::document(template, &captured)
-                    .map(|(pdf, outcome)| ((pdf, checkpoint.pdf.clone()), outcome)),
-            };
-            let ((bytes, merged), outcome) = match rendered {
-                Ok(rendered) => rendered,
-                Err(reason) => {
+                return Ok(false);
+            }
+            let service = Service::configured(&request.configuration)?;
+            let mut job = checkpoint.job.clone().unwrap_or_default();
+            let progress = advance(
+                request,
+                &service,
+                &mut job,
+                &job_name(template, Some(captured.position)),
+                &job_key(request, Some(captured.position)),
+                || render::job(&markup, &outcome.title),
+                &mut checkpoint.offset,
+                &mut checkpoint.wait,
+            )?;
+            checkpoint.job = Some(job);
+            let bytes = match progress {
+                Progress::Going => return Ok(false),
+                Progress::Failed(reason) => {
                     checkpoint.results.push(RecordResult {
                         record_id: captured.record_id.clone(),
                         position: captured.position,
@@ -687,15 +886,10 @@ fn step(
                         fingerprint: Some(captured.fingerprint.clone()),
                         ..Default::default()
                     });
-                    checkpoint.pending = None;
-                    checkpoint.offset = 0;
-                    checkpoint.phase = if checkpoint.exhausted {
-                        after_capture(checkpoint, input.output)
-                    } else {
-                        Phase::Capture
-                    };
+                    next_record(checkpoint, input.output);
                     return Ok(false);
                 }
+                Progress::Document(bytes) => bytes,
             };
             let written = match input.output {
                 Output::Individual => {
@@ -739,13 +933,12 @@ fn step(
                     }
                     done
                 }
-                Output::Zip => {
+                _ => {
                     let name = document_name(template, captured.position);
-                    let document = bytes;
                     // The entry is computed from the archive as it was
                     // before this record, however many batches write it.
                     let mut zip = checkpoint.zip.clone();
-                    let entry = zip.entry(&name, &document)?;
+                    let entry = zip.entry(&name, &bytes)?;
                     let done = append(
                         &zip_name(template),
                         "application/zip",
@@ -761,66 +954,73 @@ fn step(
                     }
                     done
                 }
-                Output::Combined => {
-                    let name = combined_name(template);
-                    let done = append(
-                        &name,
-                        "application/pdf",
-                        key,
-                        &bytes,
-                        &mut checkpoint.offset,
-                    )?;
-                    if done {
-                        checkpoint.pdf = merged;
-                        checkpoint
-                            .results
-                            .push(rendered_result(&captured, &name, outcome.missing));
-                    }
-                    done
-                }
             };
             if written {
-                checkpoint.pending = None;
-                checkpoint.phase = if checkpoint.exhausted {
-                    after_capture(checkpoint, input.output)
-                } else {
-                    Phase::Capture
-                };
+                next_record(checkpoint, input.output);
             }
             Ok(false)
         }
         Phase::Finalize => {
-            let (name, media_type, piece) = match input.output {
-                Output::Zip => (
-                    zip_name(template),
+            if input.output == Output::Zip {
+                let name = zip_name(template);
+                let piece = checkpoint.zip.clone().finish();
+                if append(
+                    &name,
                     "application/zip",
-                    checkpoint.zip.clone().finish(),
-                ),
-                _ => (
-                    combined_name(template),
-                    "application/pdf",
-                    merge::finish(&checkpoint.pdf, &template.name),
-                ),
-            };
-            let done = append(
-                &name,
-                media_type,
-                &request.batch_key,
-                &piece,
-                &mut checkpoint.offset,
-            )?;
-            if done {
-                let artifact_id = artifacts::finalize_output(&name)?;
-                for result in checkpoint
-                    .results
-                    .iter_mut()
-                    .filter(|item| item.status == "rendered")
-                {
-                    result.artifact_id = Some(artifact_id.clone());
-                    result.output_name = Some(name.clone());
+                    &request.batch_key,
+                    &piece,
+                    &mut checkpoint.offset,
+                )? {
+                    let artifact_id = artifacts::finalize_output(&name)?;
+                    finished_output(checkpoint, &name, artifact_id);
                 }
-                checkpoint.combined_artifact = Some(artifact_id);
-                checkpoint.phase = Phase::Annotate;
+                return Ok(false);
+            }
+            // The combined job: close it, send it, and collect the PDF.
+            let service = Service::configured(&request.configuration)?;
+            let mut job = checkpoint.job.clone().unwrap_or_default();
+            let progress = advance(
+                request,
+                &service,
+                &mut job,
+                &job_name(template, None),
+                &job_key(request, None),
+                || render::job_end(&template.name).into_bytes(),
+                &mut checkpoint.offset,
+                &mut checkpoint.wait,
+            )?;
+            checkpoint.job = Some(job);
+            match progress {
+                Progress::Going => {}
+                Progress::Failed(reason) => {
+                    let reason = truncate(&reason, MAX_REASON_CHARS);
+                    for result in checkpoint
+                        .results
+                        .iter_mut()
+                        .filter(|item| item.status == "rendered")
+                    {
+                        result.status = "failed".into();
+                        result.reason = Some(reason.clone());
+                        result.output_name = None;
+                    }
+                    checkpoint.job = None;
+                    checkpoint.offset = 0;
+                    checkpoint.phase = Phase::Report;
+                }
+                Progress::Document(bytes) => {
+                    let name = combined_name(template);
+                    if append(
+                        &name,
+                        "application/pdf",
+                        &request.batch_key,
+                        &bytes,
+                        &mut checkpoint.offset,
+                    )? {
+                        let artifact_id = artifacts::finalize_output(&name)?;
+                        checkpoint.job = None;
+                        finished_output(checkpoint, &name, artifact_id);
+                    }
+                }
             }
             Ok(false)
         }
@@ -868,11 +1068,13 @@ fn step(
     }
 }
 
-/// Refuses a run whose template is missing or invalid before it starts,
-/// and pins the template it will render.
+/// Refuses a run whose template is missing or invalid, or that has no
+/// render service to send its documents to, before it starts; and pins the
+/// template it will render.
 pub fn prepare(request: &OperationRequest) -> Result<String, String> {
     let input: Input =
         serde_json::from_str(&request.input).map_err(|_| "The request is not valid.")?;
+    Service::configured(&request.configuration)?;
     pin_template(request, &input)?;
     Ok("validated document request".into())
 }
@@ -896,12 +1098,13 @@ pub fn process_batch(request: &OperationRequest) -> Result<BatchOutcome, Failure
     let template =
         load_template(request, &input).map_err(|message| rejected("invalid_template", message))?;
     let done = step(request, &input, &template, &mut checkpoint)?;
+    let resume_after_ms = checkpoint.wait.take();
     Ok(BatchOutcome {
         progress: progress(&checkpoint),
         checkpoint: serde_json::to_string(&checkpoint)
             .map_err(|_| rejected("invalid_checkpoint", "The checkpoint cannot be saved."))?,
         done,
-        resume_after_ms: None,
+        resume_after_ms,
     })
 }
 

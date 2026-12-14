@@ -17,6 +17,7 @@ wit_bindgen::generate!({
 });
 
 mod operation;
+mod service;
 
 use attricat::host::api::Event;
 use attricat::host::outcomes::{Failure, Retry};

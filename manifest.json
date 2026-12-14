@@ -1,7 +1,7 @@
 {
   "manifest_version": 1,
   "name": "Documents",
-  "version": "0.7.1",
+  "version": "0.8.0",
   "description": "PDF documents from records: datasheets, summaries and lists generated from templates, one per record, as a ZIP archive or as one combined PDF.",
   "icons": {
     "48": "assets/icon-48.svg"
@@ -23,12 +23,46 @@
     "client.action_dialog",
     "client.record_action",
     "client.explorer_row_action",
-    "client.explorer_bulk_action"
-  ],
-  "optional_permissions": [
-    "attricat.write",
+    "client.explorer_bulk_action",
+    "network.request",
+    "secrets.read",
     "artifacts.read"
   ],
+  "optional_permissions": [
+    "attricat.write"
+  ],
+  "host_permissions": [
+    {
+      "id": "render",
+      "matches": [
+        "https://render.mock.test/v1/*"
+      ],
+      "methods": [
+        "GET",
+        "PUT"
+      ],
+      "max_transfer_bytes": 16777216,
+      "timeout_ms": 30000
+    }
+  ],
+  "configuration": {
+    "version": 1,
+    "schema": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "render_url"
+      ],
+      "properties": {
+        "render_url": {
+          "type": "string",
+          "pattern": "^https://",
+          "maxLength": 200,
+          "description": "Address of the render service that sets the documents, such as an attricat-render container. Its token is the render_token secret."
+        }
+      }
+    }
+  },
   "artifacts": [
     {
       "id": "server",
@@ -88,6 +122,14 @@
           "version": 1,
           "max_selection": 50
         }
+      }
+    ],
+    "secrets": [
+      {
+        "name": "render_token",
+        "title": "Render service token",
+        "description": "The bearer token the render service (render_url) accepts.",
+        "required": true
       }
     ]
   },

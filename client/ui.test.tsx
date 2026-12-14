@@ -41,6 +41,7 @@ const finished: Run = {
   artifacts: [
     { id: 'a1', name: 'offer.zip' },
     { id: 'a2', name: 'report.json' },
+    { id: 'a3', name: 'offer.render.json' },
   ],
 };
 
@@ -138,6 +139,8 @@ describe('generate dialog', () => {
     view.getByText('2 generated · 1 failed');
     view.getByText('The report lists why each record failed.');
     view.getByText('Generate again');
+    // The job sent to the render service is not offered.
+    expect(view.queryAllByText('Download offer.render.json')).toEqual([]);
     await view.fire(view.getByText('Download offer.zip'), 'press');
     expect(view.calls.at(-1)).toEqual({
       method: 'operations.download',
@@ -353,8 +356,13 @@ describe('templates', () => {
       expect(problemOf(template)).toBeNull();
       expect(templatePattern.test(template.id)).toBe(true);
     }
-    expect('configuration' in manifest).toBe(false);
-    expect(manifest.optional_permissions).toEqual(['attricat.write', 'artifacts.read']);
+    // Documents are set by a render service: its address is configuration,
+    // its token a secret, and it is reached through one host rule.
+    expect(manifest.configuration.schema.required).toEqual(['render_url']);
+    expect(manifest.server.secrets.map((secret) => secret.name)).toEqual(['render_token']);
+    expect(manifest.host_permissions.map((rule) => rule.id)).toEqual(['render']);
+    expect(manifest.permissions).toEqual(expect.arrayContaining(['network.request', 'secrets.read', 'artifacts.read']));
+    expect(manifest.optional_permissions).toEqual(['attricat.write']);
     const ids = manifest.ui.map((contribution) => contribution.id as string);
     expect(ids).toContain('generate-dialog');
     // The Templates application: a page and its sidebar link, drawn by the

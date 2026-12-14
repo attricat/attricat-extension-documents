@@ -13,15 +13,32 @@ and Polish and follows each person's language.
 
 ## Install
 
+Documents does not set PDFs itself: it sends each document to a render
+service, [attricat-render](../../attricat-render), which you run next to
+Attricat. Start it first, with a token of your choosing.
+
 1. Build the archive with `just pack` (or take one from a release).
 2. In Attricat, open **Manage → Extensions → Upload archive** and choose
    `dist/attricat-documents-<version>.tar.zst`.
-3. Grant the permissions it asks for and enable it.
+3. Set the configuration's `render_url` to the service's HTTPS address, and
+   the `render_token` secret to its token.
+4. Grant the permissions and the `render` host permission it asks for, and
+   enable it.
 
-It needs Attricat 1.44.0 or newer (extension host API 1.6), and makes no
-network requests. Documents 0.4.0 runs on host API 1.5, without field
-suggestions from a blueprint, and 0.3.0 on host API 1.4, without the record
-picker either.
+It needs Attricat 1.44.0 or newer (extension host API 1.6). Documents 0.7.0
+and earlier set PDFs inside the extension and make no network requests;
+0.4.0 runs on host API 1.5, without field suggestions from a blueprint, and
+0.3.0 on host API 1.4, without the record picker either.
+
+The `render` host permission names one address, `render.mock.test`, until
+Attricat lets an installation choose the host: use it for local development
+(see Develop) or adjust the manifest. Attricat refuses private addresses, so
+outside development the service must be reachable at a public HTTPS address
+for now.
+
+A record's values travel to the service in each job, and the service keeps
+the job and its PDF for a day (attricat-render's default). Run it where those
+values may go.
 
 | Permission | Why |
 | --- | --- |
@@ -33,7 +50,10 @@ picker either.
 | `client.blueprints.pick` | Let the Document templates application ask you which blueprint's templates to write, in Attricat's own blueprint picker. It learns only the blueprint you chose. |
 | `client.operations.start`, `client.operations.read`, `client.operations.cancel` | Start a run from the dialog, follow it, download its files and cancel it. |
 | `client.action_dialog`, `client.record_action`, `client.explorer_row_action`, `client.explorer_bulk_action` | Show the actions and the dialog. |
-| `attricat.write`, `artifacts.read` (optional) | Save each generated document to a file field of its record. Grant them only if a template does that. |
+| `network.request`, the `render` host permission | Send documents to the render service and fetch the PDFs. |
+| `secrets.read` | Send the render service its token (`render_token`); the host adds it to each request, and the extension never sees it. |
+| `artifacts.read` | Read the PDFs the run fetched from the service. |
+| `attricat.write` (optional) | Save each generated document to a file field of its record. Grant it only if a template does that. |
 
 ## Show the actions on a blueprint
 
@@ -183,6 +203,7 @@ can offer an action only to records with or without the tag
 - Documents are set in IBM Plex Sans, which covers Latin (including Central
   European), Cyrillic and Greek. A character it lacks prints as an empty
   box.
+- A document is at most 16 MiB.
 - Images and values of linked records cannot be printed yet.
 
 ## Develop
@@ -194,29 +215,42 @@ pnpm install
 
 just check   # fmt, clippy, Rust and UI tests
 just pack    # dist/attricat-documents-<version>.tar.zst
-cargo run -p attricat-documents-core --example sample -- sample.pdf datasheet
-cargo run -p attricat-documents-core --example sample -- combined.pdf datasheet 3
+cargo run -p attricat-documents-core --example sample -- job.json datasheet
+cargo run -p attricat-documents-core --example sample -- combined.json datasheet 3
 ```
+
+The example writes a render job; send it to a running attricat-render with
+`curl -X POST --data-binary @job.json -H "authorization: Bearer $TOKEN"
+https://render.mock.test:9443/v1/render -o sample.pdf`.
 
 | Part | Where |
 | --- | --- |
-| Templates and their blocks, value formatting, setting documents with Typst, merging records' PDFs into a combined one, and the ZIP writer: host-independent, tested natively | `server/core` |
-| The `generate-documents` operation on `attricat:host@1.4.0` | `server/component` |
+| Templates and their blocks, value formatting, a record's document as Typst markup and the render jobs that carry it, and the ZIP writer: host-independent, tested natively | `server/core` |
+| The `generate-documents` operation on `attricat:host@1.4.0`, and the render service it talks to (`service.rs`) | `server/component` |
 | The generate dialog (native UI), where templates are kept, and the texts in English and Polish | `client` |
 | The Document templates application (Frame UI, Preact and ProseMirror): the editor's schema and its conversion to and from blocks (and from 0.6.0's text) are in `document.ts`, the preview's value formatting in `sample.ts`, field suggestions in `suggestions.ts` | `client/app` |
 | The built-in templates, read by both the server and the UI | `templates/builtins.json` |
 | Browser and API checks against a running Attricat | `e2e/verify.mjs` |
 
-Documents are set with [Typst](https://github.com/typst/typst), compiled
-into the server component (`server/core/src/render.rs`). A template's
-blocks become Typst markup in which every piece of text, the template's and
-the record's, is a string literal, so no value can change the layout. Typst
-sets each record on its own: a combined PDF is written a record per batch by
-copying each record's pages into it (`server/core/src/merge.rs`), since
-fifty records in one Typst run don't fit the host's 32 MiB and fuel limits.
-The fonts, IBM Plex Sans Regular and SemiBold under the SIL Open Font
-License, are in `server/core/fonts`. The component is about 25 MB, within
-the host's 32 MiB limit.
+Documents are set with [Typst](https://github.com/typst/typst) by the
+render service. A template's blocks become Typst markup
+(`server/core/src/render.rs`) in which every piece of text, the template's
+and the record's, is a string literal, so no value can change the layout.
+A run writes each record's job as a run output (`*.render.json`), PUTs it to
+`/v1/renders/{key}` with `transfer.deliver-output-v2`, asks for its status
+with `network.request.v2`, waiting between batches, and fetches the PDF with
+`transfer.fetch-input-v2`. A combined PDF is one job holding every record's
+document, which the service merges. The tests set the markup with Typst
+directly, with the fonts in `server/core/fonts` (IBM Plex Sans under the SIL
+Open Font License), which the service bundles too.
+
+For local development, run attricat-render's compose stack (TLS on port 9443
+for `render.mock.test`) and start Attricat's API with
+`ATTRICAT_DEVTOOLS=true`,
+`EXTENSION_DEV_EGRESS_RESOLVE='*.mock.test=127.0.0.1:9443'` and
+`EXTENSION_DEV_EGRESS_CA_FILE` set to the stack's root certificate. Then set
+`render_url` to `https://render.mock.test` and `render_token` to the
+service's token.
 
 The template checks exist twice: `server/core/src/template.rs` decides, and
 `client/templates.ts` repeats them so the editor can point at a mistake while
@@ -237,7 +271,7 @@ signed-in owner's session file:
 
 ```sh
 ATTRICAT_URL=http://127.0.0.1:<web-port> ATTRICAT_SESSION_FILE=.session \
-  ATTRICAT_ARCHIVE=dist/attricat-documents-0.7.1.tar.zst just e2e
+  ATTRICAT_ARCHIVE=dist/attricat-documents-0.8.0.tar.zst just e2e
 ```
 
 ## License

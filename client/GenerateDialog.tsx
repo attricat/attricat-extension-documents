@@ -120,7 +120,12 @@ export const GenerateDialog = () => {
   const attachTo = templates?.find((item) => item.id === templateId)?.attach_to;
   const separate = count <= 1 || output === 'individual';
   const outcome = run?.progress?.outcome;
-  const files = run?.status === 'completed' && !run.outputs_expired ? (run.artifacts ?? []) : [];
+  // The jobs sent to the render service are outputs too, but nobody needs
+  // to download them.
+  const files =
+    run?.status === 'completed' && !run.outputs_expired
+      ? (run.artifacts ?? []).filter((file) => !(file.name ?? '').endsWith('.render.json'))
+      : [];
 
   return (
     <Stack gap="md">
