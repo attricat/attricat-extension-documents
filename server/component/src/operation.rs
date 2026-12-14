@@ -18,9 +18,10 @@
 
 use std::collections::BTreeSet;
 
+use attricat_documents_core::merge::{self, MergeState};
 use attricat_documents_core::template::{self, Template, Values};
 use attricat_documents_core::zip::ZipState;
-use attricat_documents_core::{StreamState, format, render};
+use attricat_documents_core::{format, render};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -55,7 +56,7 @@ enum Output {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Input {
-    /// The ID of a saved or built-in template.
+    /// The ID of a template of the records' blueprint, or a built-in one.
     template: String,
     output: Output,
     /// The language of the person who started the run, such as `pl`: a
@@ -193,7 +194,8 @@ struct Checkpoint {
     offset: usize,
     results: Vec<RecordResult>,
     zip: ZipState,
-    pdf: StreamState,
+    /// The combined PDF so far.
+    pdf: MergeState,
     combined_artifact: Option<String>,
 }
 
@@ -316,21 +318,47 @@ fn decode_template(value: Value) -> Result<Template, String> {
     serde_json::from_value(value).map_err(|_| "A saved template is not valid.".to_owned())
 }
 
-/// The template the request names, as it is saved now: from storage, or
-/// a built-in one before any template is saved there.
-fn current_template(input: &Input) -> Result<Template, String> {
-    let saved = stored(&template::storage_key(&input.template))?
-        .map(decode_template)
-        .transpose()?;
-    let any_saved = saved.is_some() || {
-        let page = json!({ "prefix": template::STORAGE_PREFIX, "limit": 1 });
+/// The blueprint of the run's records.
+fn run_blueprint() -> Result<String, String> {
+    let described = parse(&selection::describe()?, "selection")?;
+    described["blueprint_id"]
+        .as_str()
+        .map(str::to_owned)
+        .ok_or_else(|| "The run's selection names no blueprint.".to_owned())
+}
+
+/// The template saved under `key`, and whether any is saved under `prefix`.
+fn stored_under(key: &str, prefix: &str) -> Result<template::Stored, String> {
+    let template = stored(key)?.map(decode_template).transpose()?;
+    let any = template.is_some() || {
+        let page = json!({ "prefix": prefix, "limit": 1 });
         let response = api::call("storage.list.v1", &page.to_string())?;
         let response = parse(&response, "storage page")?;
         response["entries"]
             .as_array()
             .is_some_and(|entries| !entries.is_empty())
     };
-    template::resolve(&input.template, saved, any_saved)
+    Ok(template::Stored { template, any })
+}
+
+/// The template the request names, as it is saved now for the blueprint of
+/// the run's records (see [`template::resolve`]). The blueprint comes from
+/// the run's selection, never from the request.
+fn current_template(input: &Input) -> Result<Template, String> {
+    let blueprint_id = run_blueprint()?;
+    let blueprint = stored_under(
+        &template::storage_key(&blueprint_id, &input.template),
+        &template::blueprint_prefix(&blueprint_id),
+    )?;
+    let legacy = if blueprint.any {
+        template::Stored::default()
+    } else {
+        stored_under(
+            &template::legacy_key(&input.template),
+            template::LEGACY_PREFIX,
+        )?
+    };
+    template::resolve(&input.template, blueprint, legacy)
 }
 
 /// Pins the run's template: later batches render this copy, so an edit
@@ -637,10 +665,41 @@ fn step(
                 .clone()
                 .ok_or("render step has no captured input")?;
             let key = &request.batch_key;
+            // A combined PDF takes each record's pages as they are merged
+            // into it; a document that cannot be set fails its record.
+            let rendered = match input.output {
+                Output::Combined => {
+                    render::pages(template, &captured).and_then(|(pdf, outcome)| {
+                        merge::append(&checkpoint.pdf, &pdf).map(|merged| (merged, outcome))
+                    })
+                }
+                _ => render::document(template, &captured)
+                    .map(|(pdf, outcome)| ((pdf, checkpoint.pdf.clone()), outcome)),
+            };
+            let ((bytes, merged), outcome) = match rendered {
+                Ok(rendered) => rendered,
+                Err(reason) => {
+                    checkpoint.results.push(RecordResult {
+                        record_id: captured.record_id.clone(),
+                        position: captured.position,
+                        status: "failed".into(),
+                        reason: Some(truncate(&reason, MAX_REASON_CHARS)),
+                        fingerprint: Some(captured.fingerprint.clone()),
+                        ..Default::default()
+                    });
+                    checkpoint.pending = None;
+                    checkpoint.offset = 0;
+                    checkpoint.phase = if checkpoint.exhausted {
+                        after_capture(checkpoint, input.output)
+                    } else {
+                        Phase::Capture
+                    };
+                    return Ok(false);
+                }
+            };
             let written = match input.output {
                 Output::Individual => {
                     let name = document_name(template, captured.position);
-                    let (bytes, outcome) = render::document(template, &captured);
                     let done = append(
                         &name,
                         "application/pdf",
@@ -682,7 +741,7 @@ fn step(
                 }
                 Output::Zip => {
                     let name = document_name(template, captured.position);
-                    let (document, outcome) = render::document(template, &captured);
+                    let document = bytes;
                     // The entry is computed from the archive as it was
                     // before this record, however many batches write it.
                     let mut zip = checkpoint.zip.clone();
@@ -704,17 +763,15 @@ fn step(
                 }
                 Output::Combined => {
                     let name = combined_name(template);
-                    let (piece, state, outcome) =
-                        render::combined_step(checkpoint.pdf.clone(), template, &captured);
                     let done = append(
                         &name,
                         "application/pdf",
                         key,
-                        &piece,
+                        &bytes,
                         &mut checkpoint.offset,
                     )?;
                     if done {
-                        checkpoint.pdf = state;
+                        checkpoint.pdf = merged;
                         checkpoint
                             .results
                             .push(rendered_result(&captured, &name, outcome.missing));
@@ -742,7 +799,7 @@ fn step(
                 _ => (
                     combined_name(template),
                     "application/pdf",
-                    render::combined_end(checkpoint.pdf.clone()),
+                    merge::finish(&checkpoint.pdf, &template.name),
                 ),
             };
             let done = append(
@@ -858,6 +915,7 @@ mod tests {
             name: "Sheet".into(),
             title: "{{ title }}".into(),
             body: body.into(),
+            content: None,
             page_size: Default::default(),
             attach_to: None,
         }

@@ -19,7 +19,7 @@ const english = {
   records: (count: number) => `${count} ${count === 1 ? 'record' : 'records'}`,
   dialogIntro: (count: number) =>
     count === 1 ? 'Generates a PDF document from this record.' : `Generates PDF documents from ${count} records.`,
-  closeHint: 'You can close this window: the run continues, and its files stay under Profile → Extension runs.',
+  closeHint: 'You can close this window. The run continues, and its files stay under Profile → Extension runs.',
   template: 'Template',
   output: 'Output',
   outputIndividual: 'A separate PDF for each record',
@@ -63,12 +63,18 @@ const english = {
 
   appTitle: 'Document templates',
   appIntro:
-    'Templates are what “Generate document…” prints. Write one as it should look on the page: wherever you insert a field, each record’s value is printed.',
+    '“Generate document…” prints a record with one of its blueprint’s templates. Write a template as it should look on the page, and insert fields where each record’s values go.',
   loading: 'Loading templates…',
   loadFailed: 'The templates could not be loaded. Opening them needs permission to read records.',
   retry: 'Try again',
-  sourceBuiltin:
-    'These are the built-in templates. They apply until you save a template here; saving one keeps them all.',
+  sourceBuiltin: (blueprint: string) =>
+    `No templates are saved for ${blueprint} yet, so its records use the built-in ones. Saving a template here keeps the built-in ones too.`,
+  sourceLegacy: (blueprint: string) =>
+    `No templates are saved for ${blueprint} yet, so its records use the templates saved before each blueprint had its own. Saving a template here copies them all to ${blueprint}. Other blueprints keep using them until they have their own.`,
+  blueprint: 'Blueprint',
+  otherBlueprint: 'Other blueprint…',
+  blueprintIntro:
+    'Each blueprint has its own templates, and “Generate document…” offers a record only its blueprint’s. Choose the blueprint whose templates you want to write.',
   templateList: 'Templates',
   newTemplate: 'New template',
   newTemplateName: 'New template',
@@ -77,7 +83,7 @@ const english = {
   delete: 'Delete',
   confirmDelete: (name: string) => `Delete “${name}”? Documents can no longer be generated from it.`,
   keep: 'Keep',
-  limitReached: (count: number) => `An installation has at most ${count} templates.`,
+  limitReached: (count: number) => `A blueprint has at most ${count} templates.`,
   settings: 'Template settings',
   name: 'Name',
   id: 'ID',
@@ -99,6 +105,24 @@ const english = {
   insertTable: 'Table',
   insertRule: 'Line',
   insertAllValues: 'All values',
+  insertColumns: 'Columns',
+  insertBox: 'Box',
+  columnsWhere: 'Columns go on the page itself, not inside other columns or a box.',
+  boxWhere: 'A box cannot go inside another box.',
+  columnTools: 'Columns',
+  addSideColumn: 'Add column',
+  removeSideColumn: 'Remove this column',
+  sideBySideLimit: (count: number) => `At most ${count} columns side by side.`,
+  narrower: 'Narrower',
+  wider: 'Wider',
+  columnWidth: (width: number, most: number) => `Width ${width} of ${most}`,
+  removeColumns: 'Remove columns',
+  removeColumnsHint: 'Removes the columns. What they hold stays, one column after another.',
+  boxTools: 'Box',
+  boxBorder: 'Border',
+  boxFill: 'Background',
+  removeBox: 'Remove box',
+  removeBoxHint: 'Removes the box. What it holds stays.',
   undo: 'Undo',
   redo: 'Redo',
   tableTools: 'Table',
@@ -135,18 +159,12 @@ const english = {
     'The template could not be deleted. Deleting templates needs permission to edit records across the workspace. If someone else changed it meanwhile, reload to see their version.',
   reload: 'Reload',
   characters: (used: number, most: number) => `${used} / ${most} characters`,
-  lineProblem: (line: string) =>
-    `“${line}” prints as a heading, a line or a table row. Use the toolbar for those, or reword the line.`,
   reads: (codes: string) => `Reads: ${codes}`,
   readsNothing: 'This template reads no values by name.',
   suggestFrom: (blueprint: string) => `Fields of ${blueprint}`,
-  suggestNone: 'Choose a blueprint to see the fields its records have.',
-  suggestLoading: 'Reading the blueprint’s fields…',
   chooseBlueprint: 'Choose a blueprint…',
-  changeBlueprint: 'Change…',
-  blueprintPickTitle: 'Blueprint for field suggestions',
+  blueprintPickTitle: 'Write templates for a blueprint',
   blueprintFailed: 'The blueprint could not be read. Choose it again.',
-  otherTemplates: 'Used in other templates',
   notPrinted: (reason: 'file' | 'relationship' | 'json'): string =>
     reason === 'file'
       ? 'Files don’t print in a document.'
@@ -162,7 +180,7 @@ const english = {
   pickFailed: 'The record picker could not be opened. Try again.',
   previewRecord: 'Or paste a record’s ID or link',
   previewRecordHelp:
-    'The preview prints the record’s values in the default context, as a run there does; unsaved changes are included.',
+    'The preview shows the record’s values in the default context, as a run there prints them, and includes unsaved changes.',
   show: 'Show',
   previewLoading: 'Reading…',
   previewInvalid: 'Paste a record ID, or a link to a record’s page.',
@@ -187,7 +205,13 @@ const english = {
       case 'title_length':
         return 'The title is one line of at most 200 characters.';
       case 'body_length':
-        return 'The body needs some text, at most 4000 characters.';
+        return 'Write something for the page to print.';
+      case 'text_length':
+        return 'A template has at most 8000 characters of text.';
+      case 'too_many_blocks':
+        return 'A template has at most 300 blocks.';
+      case 'layout':
+        return 'Columns or boxes are nested in a way documents can’t print.';
       case 'unclosed':
         return `A {{ in the ${where[problem.where]} is not closed with }}.`;
       case 'mark':
@@ -195,7 +219,7 @@ const english = {
       case 'values_in_title':
         return '{{ record.values }} spans several lines; use it in the body.';
       case 'too_many_marks':
-        return 'A template has at most 60 marks.';
+        return 'A template has at most 100 fields.';
       case 'too_many_columns':
         return 'A table has at most 8 columns.';
       case 'attach_to':
@@ -213,7 +237,7 @@ const polish: Texts = {
       ? 'Generuje dokument PDF z tego rekordu.'
       : `Generuje dokumenty PDF z ${count} ${polishPlural(count, 'rekordu', 'rekordów', 'rekordów')}.`,
   closeHint:
-    'Możesz zamknąć to okno: generowanie trwa dalej, a pliki znajdziesz w Profil → Uruchomienia rozszerzeń.',
+    'Możesz zamknąć to okno. Generowanie trwa dalej, a pliki znajdziesz w Profil → Uruchomienia rozszerzeń.',
   template: 'Szablon',
   output: 'Wynik',
   outputIndividual: 'Osobny PDF dla każdego rekordu',
@@ -256,12 +280,18 @@ const polish: Texts = {
 
   appTitle: 'Szablony dokumentów',
   appIntro:
-    'Szablony to to, co drukuje „Generuj dokument…”. Napisz szablon tak, jak ma wyglądać na stronie: w miejscu wstawionego pola drukowana jest wartość z rekordu.',
+    '„Generuj dokument…” drukuje rekord według jednego z szablonów jego schematu. Napisz szablon tak, jak ma wyglądać na stronie, i wstaw pola tam, gdzie mają się znaleźć wartości rekordu.',
   loading: 'Wczytywanie szablonów…',
   loadFailed: 'Nie udało się wczytać szablonów. Ich otwarcie wymaga uprawnienia do odczytu rekordów.',
   retry: 'Spróbuj ponownie',
-  sourceBuiltin:
-    'To szablony wbudowane. Obowiązują, dopóki nie zapiszesz szablonu tutaj; zapisanie jednego zachowuje wszystkie.',
+  sourceBuiltin: (blueprint) =>
+    `Dla schematu ${blueprint} nie zapisano jeszcze szablonów, więc jego rekordy korzystają z wbudowanych. Zapisanie tu szablonu zachowuje też wbudowane.`,
+  sourceLegacy: (blueprint) =>
+    `Dla schematu ${blueprint} nie zapisano jeszcze szablonów, więc jego rekordy korzystają z szablonów zapisanych, zanim każdy schemat miał własne. Zapisanie tu szablonu kopiuje je wszystkie do schematu ${blueprint}. Inne schematy korzystają z nich, dopóki nie mają własnych.`,
+  blueprint: 'Schemat',
+  otherBlueprint: 'Inny schemat…',
+  blueprintIntro:
+    'Każdy schemat ma własne szablony, a „Generuj dokument…” proponuje rekordowi tylko szablony jego schematu. Wybierz schemat, którego szablony chcesz pisać.',
   templateList: 'Szablony',
   newTemplate: 'Nowy szablon',
   newTemplateName: 'Nowy szablon',
@@ -270,7 +300,7 @@ const polish: Texts = {
   delete: 'Usuń',
   confirmDelete: (name) => `Usunąć „${name}”? Nie będzie można już z niego generować dokumentów.`,
   keep: 'Zostaw',
-  limitReached: (count) => `Instalacja może mieć najwyżej ${count} szablonów.`,
+  limitReached: (count) => `Schemat może mieć najwyżej ${count} szablonów.`,
   settings: 'Ustawienia szablonu',
   name: 'Nazwa',
   id: 'Identyfikator',
@@ -292,6 +322,24 @@ const polish: Texts = {
   insertTable: 'Tabela',
   insertRule: 'Linia',
   insertAllValues: 'Wszystkie wartości',
+  insertColumns: 'Kolumny',
+  insertBox: 'Ramka',
+  columnsWhere: 'Kolumny wstawia się na samej stronie, nie w innych kolumnach ani w ramce.',
+  boxWhere: 'Ramki nie można wstawić do innej ramki.',
+  columnTools: 'Kolumny',
+  addSideColumn: 'Dodaj kolumnę',
+  removeSideColumn: 'Usuń tę kolumnę',
+  sideBySideLimit: (count) => `Najwyżej ${count} kolumny obok siebie.`,
+  narrower: 'Węższa',
+  wider: 'Szersza',
+  columnWidth: (width, most) => `Szerokość ${width} z ${most}`,
+  removeColumns: 'Usuń kolumny',
+  removeColumnsHint: 'Usuwa kolumny. Ich zawartość zostaje, kolumna po kolumnie.',
+  boxTools: 'Ramka',
+  boxBorder: 'Obramowanie',
+  boxFill: 'Tło',
+  removeBox: 'Usuń ramkę',
+  removeBoxHint: 'Usuwa ramkę. Jej zawartość zostaje.',
   undo: 'Cofnij',
   redo: 'Ponów',
   tableTools: 'Tabela',
@@ -328,18 +376,12 @@ const polish: Texts = {
     'Nie udało się usunąć szablonu. Usuwanie szablonów wymaga uprawnienia do edycji rekordów w całym obszarze roboczym. Jeśli ktoś w międzyczasie go zmienił, wczytaj go ponownie.',
   reload: 'Wczytaj ponownie',
   characters: (used, most) => `${used} / ${most} znaków`,
-  lineProblem: (line) =>
-    `„${line}” drukuje się jako nagłówek, linia lub wiersz tabeli. Użyj do tego paska narzędzi albo zmień treść linii.`,
   reads: (codes) => `Odczytuje: ${codes}`,
   readsNothing: 'Ten szablon nie odczytuje żadnej wartości po nazwie.',
   suggestFrom: (blueprint) => `Pola schematu ${blueprint}`,
-  suggestNone: 'Wybierz schemat, aby zobaczyć pola jego rekordów.',
-  suggestLoading: 'Odczytywanie pól schematu…',
   chooseBlueprint: 'Wybierz schemat…',
-  changeBlueprint: 'Zmień…',
-  blueprintPickTitle: 'Schemat podpowiedzi pól',
+  blueprintPickTitle: 'Pisz szablony dla schematu',
   blueprintFailed: 'Nie udało się odczytać schematu. Wybierz go ponownie.',
-  otherTemplates: 'Używane w innych szablonach',
   notPrinted: (reason) =>
     reason === 'file'
       ? 'Pliki nie drukują się w dokumencie.'
@@ -355,7 +397,7 @@ const polish: Texts = {
   pickFailed: 'Nie udało się otworzyć wyboru rekordu. Spróbuj ponownie.',
   previewRecord: 'Albo wklej identyfikator lub link rekordu',
   previewRecordHelp:
-    'Podgląd drukuje wartości rekordu w kontekście domyślnym, tak jak generowanie w nim; uwzględnia niezapisane zmiany.',
+    'Podgląd pokazuje wartości rekordu w kontekście domyślnym, tak jak drukuje je generowanie w nim, i uwzględnia niezapisane zmiany.',
   show: 'Pokaż',
   previewLoading: 'Odczytywanie…',
   previewInvalid: 'Wklej identyfikator rekordu albo link do strony rekordu.',
@@ -379,7 +421,13 @@ const polish: Texts = {
       case 'title_length':
         return 'Tytuł to jedna linia o długości do 200 znaków.';
       case 'body_length':
-        return 'Treść nie może być pusta ani dłuższa niż 4000 znaków.';
+        return 'Napisz coś, co strona ma wydrukować.';
+      case 'text_length':
+        return 'Szablon może mieć najwyżej 8000 znaków tekstu.';
+      case 'too_many_blocks':
+        return 'Szablon może mieć najwyżej 300 bloków.';
+      case 'layout':
+        return 'Kolumny lub ramki są zagnieżdżone w sposób, którego dokument nie wydrukuje.';
       case 'unclosed':
         return `Znacznik {{ w ${wherePolish[problem.where]} nie jest zamknięty przez }}.`;
       case 'mark':
@@ -387,7 +435,7 @@ const polish: Texts = {
       case 'values_in_title':
         return '{{ record.values }} zajmuje kilka linii; użyj go w treści.';
       case 'too_many_marks':
-        return 'Szablon może mieć najwyżej 60 znaczników.';
+        return 'Szablon może mieć najwyżej 100 pól.';
       case 'too_many_columns':
         return 'Tabela może mieć najwyżej 8 kolumn.';
       case 'attach_to':

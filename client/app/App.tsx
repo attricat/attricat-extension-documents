@@ -1,45 +1,59 @@
-/* The Templates application: the list of templates, and the one being
+/* The Templates application: a blueprint's templates, and the one being
  * edited as the page it prints. Templates are saved to the extension's
- * storage (../library.ts); the dialog and the server component read them
- * from there. */
+ * storage for their blueprint (../library.ts); the dialog and the server
+ * component read them from there. */
 import type { AttricatClient, BlueprintSummary, RecordPick } from '@attricat/extension';
 import { useEffect, useRef, useState } from 'preact/hooks';
 import type { EditorState } from 'prosemirror-state';
 import { isInTable } from 'prosemirror-tables';
 import type { EditorView } from 'prosemirror-view';
 import type { JSX } from 'preact';
-import { deleteTemplate, loadLibrary, saveTemplate, type Library } from '../library';
+import { blueprintsWithTemplates, deleteTemplate, loadLibrary, saveTemplate, type Library } from '../library';
 import { textsFor, type Texts } from '../texts';
 import {
   codesOf,
   freshId,
-  maximumBody,
   maximumName,
+  maximumSideBySide,
   maximumTemplates,
+  maximumText,
+  maximumWidth,
   problemOf,
+  textLength,
+  type Block,
   type PageSize,
   type Problem,
   type Template,
 } from '../templates';
-import { bodySchema, lineProblems } from './document';
+import { bodySchema, contentOf } from './document';
 import { Editor } from './Editor';
 import {
   addColumn,
   addRow,
+  addSideColumn,
   alignColumn,
+  boxAt,
   columnAlign,
+  columnsAt,
   insertAllValues,
+  insertBox,
+  insertColumns,
   insertField,
   insertRule,
   insertTable,
   isActiveBlock,
   isHeaderRowOn,
   redo,
+  removeBox,
   removeColumn,
+  removeColumns,
   removeRow,
+  removeSideColumn,
   removeTable,
+  resizeColumn,
   setHeading,
   setParagraph,
+  toggleBox,
   toggleHeaderRow,
   undo,
   type Labels,
@@ -47,7 +61,7 @@ import {
 import { Icon, type IconName } from './icons';
 import { Preview } from './Preview';
 import { recordIdIn, recordPath, sampleOf, type RecordRead, type Sample } from './sample';
-import { keepBlueprint, keptBlueprint, notPrinted, unknownCodes } from './suggestions';
+import { notPrinted, unknownCodes } from './suggestions';
 
 /* The frame's `attricat` object: the client calls, and what the host
  * passes in. */
@@ -66,21 +80,49 @@ type Draft = {
 
 type Notice = { tone: 'success' | 'error' | 'info'; text: string };
 
-/* The blueprint Insert field suggests the fields of, for the open draft. */
-type Suggestion = {
-  draftKey: number;
-  state: 'none' | 'loading' | 'ready' | 'failed';
-  blueprint?: BlueprintSummary;
+type Known = { id: string; name: string };
+
+const byName = (a: Known, b: Known) => a.name.localeCompare(b.name) || a.id.localeCompare(b.id);
+
+/* The blueprint whose templates this viewer had open last, kept in their
+ * browser only. */
+const lastBlueprintKey = 'attricat-documents:blueprint';
+const lastBlueprint = () => {
+  try {
+    return localStorage.getItem(lastBlueprintKey);
+  } catch {
+    return null;
+  }
+};
+const rememberBlueprint = (id: string) => {
+  try {
+    localStorage.setItem(lastBlueprintKey, id);
+  } catch {
+    // Without browser storage the first blueprint opens next time.
+  }
 };
 
 const attributeCode = /^[a-z0-9_-]{1,64}$/;
 
-/* Whether two templates print the same documents under the same name. */
+/* A value as JSON with its keys sorted: storage may hand objects back with
+ * their keys in another order. */
+const canonical = (value: unknown): string =>
+  Array.isArray(value)
+    ? `[${value.map(canonical).join(',')}]`
+    : value !== null && typeof value === 'object'
+      ? `{${Object.keys(value)
+          .sort()
+          .map((key) => `${JSON.stringify(key)}:${canonical((value as Record<string, unknown>)[key])}`)
+          .join(',')}}`
+      : JSON.stringify(value);
+
+/* Whether two templates print the same documents under the same name. A
+ * template saved as text and the same content as blocks are the same. */
 const sameTemplate = (a: Template, b: Template) =>
   a.id === b.id &&
   a.name === b.name &&
   (a.title ?? '') === (b.title ?? '') &&
-  a.body === b.body &&
+  canonical(contentOf(a)) === canonical(contentOf(b)) &&
   (a.page_size ?? 'a4') === (b.page_size ?? 'a4') &&
   (a.attach_to ?? '') === (b.attach_to ?? '');
 
@@ -170,25 +212,32 @@ export const App = ({ attricat, language }: { attricat: FrameAttricat; language:
   const [recent, setRecent] = useState<Sample[]>([]);
   const [recordInput, setRecordInput] = useState('');
   const [recordState, setRecordState] = useState<'idle' | 'loading' | 'invalid' | 'failed' | 'pickFailed'>('idle');
-  const [suggestion, setSuggestion] = useState<Suggestion>({ draftKey: 0, state: 'none' });
+  // The blueprint whose templates are open, the blueprints that have
+  // templates, and whether one must be chosen first.
+  const [blueprint, setBlueprint] = useState<BlueprintSummary | null>(null);
+  const [known, setKnown] = useState<Known[]>([]);
+  const [unchosen, setUnchosen] = useState(false);
   const keys = useRef(0);
   const views = useRef<{ title: EditorView | null; body: EditorView | null }>({ title: null, body: null });
   const target = useRef<'title' | 'body'>('body');
   const draftRef = useRef(draft);
   draftRef.current = draft;
 
+  /* Opens a template to edit. Its content is edited as blocks, so one
+   * saved as text is saved as blocks from then on. */
   const open = (template: Template, previousId: string | null) => {
     keys.current += 1;
-    setDraft({ previousId, template, key: keys.current });
+    const { body: _body, ...rest } = template;
+    setDraft({ previousId, template: { ...rest, content: contentOf(template) }, key: keys.current });
     setConfirming(false);
     setPicker(null);
   };
 
-  /* Reads the templates again and opens `select`, or the first one. With
-   * `keep`, the open editors stay as they are (after a save). */
-  const load = async (select?: string, keep = false) => {
+  /* Reads a blueprint's templates again and opens `select`, or the first
+   * one. With `keep`, the open editors stay as they are (after a save). */
+  const load = async (blueprintId: string, select?: string, keep = false) => {
     try {
-      const next = await loadLibrary(attricat.storage);
+      const next = await loadLibrary(attricat.storage, blueprintId);
       setLibrary(next);
       setFailed(false);
       const chosen = next.entries.find((entry) => entry.template.id === select) ?? next.entries[0];
@@ -200,49 +249,61 @@ export const App = ({ attricat, language }: { attricat: FrameAttricat; language:
       else open(chosen.template, chosen.template.id);
     } catch {
       setFailed(true);
+      setNotice({ tone: 'error', text: texts.loadFailed });
     }
   };
-  useEffect(() => void load(), []);
 
-  /* Reads a blueprint's fields for the draft open as `draftKey`; with
-   * `keepFor`, also remembers it for that template. */
-  const suggestFrom = async (draftKey: number, blueprintId: string, keepFor?: string) => {
-    setSuggestion({ draftKey, state: 'loading' });
+  /* Opens a blueprint's templates. Records previewed for another blueprint
+   * are forgotten. */
+  const openBlueprint = async (next: BlueprintSummary) => {
+    setBlueprint(next);
+    setUnchosen(false);
+    setKnown((list) => [...list.filter((item) => item.id !== next.id), { id: next.id, name: next.name }].sort(byName));
+    setSample(null);
+    setRecent([]);
+    setNotice(null);
+    rememberBlueprint(next.id);
+    await load(next.id);
+  };
+
+  const switchTo = async (id: string) => {
     try {
-      const blueprint = await attricat.blueprints.get({ id: blueprintId });
-      setSuggestion((current) =>
-        current.draftKey === draftKey ? { draftKey, state: 'ready', blueprint } : current,
-      );
-      // Without the right to change storage, it lasts for this visit.
-      if (keepFor) await keepBlueprint(attricat.storage, keepFor, blueprintId).catch(() => undefined);
+      await openBlueprint(await attricat.blueprints.get({ id }));
     } catch {
-      setSuggestion((current) => (current.draftKey === draftKey ? { draftKey, state: 'failed' } : current));
+      setNotice({ tone: 'error', text: texts.blueprintFailed });
     }
   };
 
-  // Each template opened suggests the fields of the blueprint kept for it.
-  useEffect(() => {
-    if (!draft) return;
-    const { key, previousId } = draft;
-    setSuggestion({ draftKey: key, state: 'none' });
-    if (previousId === null) return;
-    void keptBlueprint(attricat.storage, previousId)
-      .then((id) => (id ? suggestFrom(key, id) : undefined))
-      .catch(() => undefined);
-  }, [draft?.key]);
-
-  /* Opens Attricat's blueprint picker and suggests the fields of the one
-   * chosen, for this template. */
+  /* Opens Attricat's blueprint picker, then the chosen blueprint's templates. */
   const chooseBlueprint = async () => {
-    if (!draft) return;
-    const { key, template } = draft;
     try {
       const picked = await attricat.blueprints.pick({ title: texts.blueprintPickTitle });
-      if (picked) await suggestFrom(key, picked.id, template.id);
+      if (picked) await switchTo(picked.id);
     } catch {
-      setSuggestion({ draftKey: key, state: 'failed' });
+      setNotice({ tone: 'error', text: texts.blueprintFailed });
     }
   };
+
+  /* Opens the blueprint this viewer had open last, or else the first that
+   * has templates; with neither, asks for one. Blueprints the viewer may
+   * not read are left out. */
+  const start = async () => {
+    try {
+      const ids = await blueprintsWithTemplates(attricat.storage);
+      const last = lastBlueprint();
+      if (last && !ids.includes(last)) ids.unshift(last);
+      const read = await Promise.all(ids.map((id) => attricat.blueprints.get({ id }).catch(() => null)));
+      const readable = read.filter((item): item is BlueprintSummary => item !== null);
+      setKnown(readable.map(({ id, name }) => ({ id, name })).sort(byName));
+      const first = readable.find((item) => item.id === last) ?? [...readable].sort(byName)[0];
+      setFailed(false);
+      if (first) await openBlueprint(first);
+      else setUnchosen(true);
+    } catch {
+      setFailed(true);
+    }
+  };
+  useEffect(() => void start(), []);
 
   const update = (patch: Partial<Template>) => {
     setDraft((current) => current && { ...current, template: { ...current.template, ...patch } });
@@ -283,11 +344,11 @@ export const App = ({ attricat, language }: { attricat: FrameAttricat; language:
   const pickRecord = async () => {
     setRecordState('idle');
     try {
-      const picked = await attricat.records.pick({ title: texts.pickTitle });
+      const picked = await attricat.records.pick({
+        title: texts.pickTitle,
+        ...(blueprint ? { blueprint: blueprint.code } : {}),
+      });
       if (picked) await showRecord(picked.record_id, picked);
-      // A template with no blueprint yet takes the previewed record's.
-      if (picked && draft && suggestion.draftKey === draft.key && suggestion.state === 'none')
-        void suggestFrom(draft.key, picked.blueprint.id, draft.template.id);
     } catch {
       setRecordState('pickFailed');
     }
@@ -302,12 +363,27 @@ export const App = ({ attricat, language }: { attricat: FrameAttricat; language:
         <p class="notice notice-error" role="alert">
           {texts.loadFailed}
         </p>
-        <button class="button" onClick={() => void load()} type="button">
+        <button class="button" onClick={() => void start()} type="button">
           {texts.retry}
         </button>
       </main>
     );
-  if (!library || !draft)
+  if (unchosen)
+    return (
+      <main class="app app-start">
+        <h1 class="app-title">{texts.appTitle}</h1>
+        <p class="muted">{texts.blueprintIntro}</p>
+        {notice && (
+          <p class={`notice notice-${notice.tone}`} role="alert">
+            {notice.text}
+          </p>
+        )}
+        <button class="button button-primary" onClick={() => void chooseBlueprint()} type="button">
+          {texts.chooseBlueprint}
+        </button>
+      </main>
+    );
+  if (!library || !draft || !blueprint)
     return (
       <main class="app">
         <h1 class="app-title">{texts.appTitle}</h1>
@@ -322,26 +398,22 @@ export const App = ({ attricat, language }: { attricat: FrameAttricat; language:
   const isNew = draft.previousId === null;
   const others = templates.filter((item) => item.id !== draft.previousId);
   const problem = problemOf(template, others);
-  const lines = bodyState ? lineProblems(bodyState.doc) : [];
   const count = templates.length + (isNew ? 1 : 0);
   // A draft differs from what is saved, or has not been saved at all.
   const saved = library.entries.find((entry) => entry.template.id === draft.previousId)?.template;
   const dirty = !saved || !sameTemplate(saved, template);
-  const canSave = dirty && !busy && problem === null && lines.length === 0;
+  const canSave = dirty && !busy && problem === null;
   const errorFor = (...kinds: Problem['kind'][]) =>
     problem && kinds.includes(problem.kind) ? texts.problem(problem) : undefined;
   const pageError =
     problem && !['name', 'id', 'duplicate_id', 'attach_to'].includes(problem.kind) ? texts.problem(problem) : undefined;
   const codes = codesOf(template);
-  const blueprint = suggestion.draftKey === draft.key && suggestion.state === 'ready' ? suggestion.blueprint : undefined;
-  const fields = blueprint?.attributes ?? [];
-  const fieldCodes = new Set(fields.map((field) => field.code));
-  // Codes the other templates use, past the blueprint's own fields.
-  const suggestions = [...new Set([...templates.flatMap(codesOf), ...codes])].filter((code) => !fieldCodes.has(code)).sort();
-  const typeable = [...fields.filter((field) => !notPrinted(field)).map((field) => field.code), ...suggestions];
-  const unknown = blueprint ? unknownCodes(codes, blueprint) : [];
-  const suggestionState = suggestion.draftKey === draft.key ? suggestion.state : 'none';
-  const bodyLength = [...template.body].length;
+  const fields = blueprint.attributes;
+  const typeable = fields.filter((field) => !notPrinted(field)).map((field) => field.code);
+  const fileFields = fields.filter((field) => field.value_type === 'file');
+  const unknown = unknownCodes(codes, blueprint);
+  const content = template.content ?? [];
+  const bodyLength = textLength(content);
 
   const blocked = () => {
     if (!dirty) return false;
@@ -355,10 +427,7 @@ export const App = ({ attricat, language }: { attricat: FrameAttricat; language:
     setNotice(null);
     try {
       await saveTemplate(attricat.storage, library, draft.previousId, template);
-      // A new or renamed template keeps its blueprint under its new ID.
-      if (blueprint && draft.previousId !== template.id)
-        await keepBlueprint(attricat.storage, template.id, blueprint.id).catch(() => undefined);
-      await load(template.id, true);
+      await load(library.blueprintId, template.id, true);
       setNotice({ tone: 'success', text: texts.saved });
     } catch {
       setNotice({ tone: 'error', text: texts.saveFailed });
@@ -378,7 +447,7 @@ export const App = ({ attricat, language }: { attricat: FrameAttricat; language:
     setNotice(null);
     try {
       await deleteTemplate(attricat.storage, library, draft.previousId!);
-      await load();
+      await load(library.blueprintId);
       setNotice({ tone: 'success', text: texts.deleted });
     } catch {
       setNotice({ tone: 'error', text: texts.deleteFailed });
@@ -400,7 +469,7 @@ export const App = ({ attricat, language }: { attricat: FrameAttricat; language:
     open(
       from
         ? { ...from, id: freshId(all), name: texts.copyName(from.name).slice(0, maximumName) }
-        : { id: freshId(all), name: texts.newTemplateName, title: '', body: '', page_size: 'a4' },
+        : { id: freshId(all), name: texts.newTemplateName, title: '', content: [], page_size: 'a4' },
       null,
     );
   };
@@ -428,6 +497,8 @@ export const App = ({ attricat, language }: { attricat: FrameAttricat; language:
   };
 
   const inTable = bodyState ? isInTable(bodyState) : false;
+  const sideBySide = bodyState ? columnsAt(bodyState) : null;
+  const framed = bodyState ? boxAt(bodyState) : null;
   const headerOn = bodyState ? isHeaderRowOn(bodyState) : false;
   const align = bodyState ? columnAlign(bodyState) : null;
   const blockStyle = !bodyState
@@ -445,6 +516,34 @@ export const App = ({ attricat, language }: { attricat: FrameAttricat; language:
         <div>
           <h1 class="app-title">{texts.appTitle}</h1>
           <p class="muted">{texts.appIntro}</p>
+          <div class="row blueprint-bar">
+            <label class="setting-label" for="blueprint">
+              {texts.blueprint}
+            </label>
+            <select
+              class="input input-compact"
+              disabled={busy}
+              id="blueprint"
+              onChange={(event) => {
+                const id = event.currentTarget.value;
+                if (blocked()) {
+                  event.currentTarget.value = blueprint.id;
+                  return;
+                }
+                void switchTo(id);
+              }}
+              value={blueprint.id}
+            >
+              {known.map((item) => (
+                <option key={item.id} value={item.id}>
+                  {item.name}
+                </option>
+              ))}
+            </select>
+            <button class="button" disabled={busy} onClick={() => blocked() || void chooseBlueprint()} type="button">
+              {texts.otherBlueprint}
+            </button>
+          </div>
         </div>
         <div class="row">
           <button
@@ -459,7 +558,8 @@ export const App = ({ attricat, language }: { attricat: FrameAttricat; language:
           </button>
         </div>
       </header>
-      {library.source !== 'saved' && <p class="notice notice-info">{texts.sourceBuiltin}</p>}
+      {library.source === 'builtin' && <p class="notice notice-info">{texts.sourceBuiltin(blueprint.name)}</p>}
+      {library.source === 'legacy' && <p class="notice notice-info">{texts.sourceLegacy(blueprint.name)}</p>}
       <div class="layout">
         <nav aria-label={texts.templateList} class="list">
           <ul>
@@ -548,7 +648,7 @@ export const App = ({ attricat, language }: { attricat: FrameAttricat; language:
                   class="button"
                   onClick={() => {
                     setNotice(null);
-                    void load(draft.previousId ?? undefined);
+                    void load(library.blueprintId, draft.previousId ?? undefined);
                   }}
                   type="button"
                 >
@@ -598,23 +698,32 @@ export const App = ({ attricat, language }: { attricat: FrameAttricat; language:
             </Field>
             <Field error={errorFor('attach_to')} help={texts.attachToHelp} label={texts.attachTo}>
               {(props) => (
-                <input
-                  {...props}
-                  class="input mono"
-                  maxLength={64}
-                  onInput={(event) => {
-                    // An empty field leaves the key out: the template saves nowhere.
-                    const code = event.currentTarget.value.trim();
-                    setDraft((current) => {
-                      if (!current) return current;
-                      const { attach_to: _previous, ...rest } = current.template;
-                      return { ...current, template: code ? { ...rest, attach_to: code } : rest };
-                    });
-                    setNotice(null);
-                  }}
-                  spellcheck={false}
-                  value={template.attach_to ?? ''}
-                />
+                <>
+                  <input
+                    {...props}
+                    class="input mono"
+                    list="file-fields"
+                    maxLength={64}
+                    onInput={(event) => {
+                      // An empty field leaves the key out: the template saves nowhere.
+                      const code = event.currentTarget.value.trim();
+                      setDraft((current) => {
+                        if (!current) return current;
+                        const { attach_to: _previous, ...rest } = current.template;
+                        return { ...current, template: code ? { ...rest, attach_to: code } : rest };
+                      });
+                      setNotice(null);
+                    }}
+                    spellcheck={false}
+                    value={template.attach_to ?? ''}
+                  />
+                  {/* The blueprint's file fields, offered as the field is typed. */}
+                  <datalist id="file-fields">
+                    {fileFields.map((field) => (
+                      <option key={field.code} label={field.name} value={field.code} />
+                    ))}
+                  </datalist>
+                </>
               )}
             </Field>
           </fieldset>
@@ -650,13 +759,8 @@ export const App = ({ attricat, language }: { attricat: FrameAttricat; language:
                   {texts.chooseRecord}
                 </button>
               </div>
-              <form
-                class="row"
-                onSubmit={(event) => {
-                  event.preventDefault();
-                  void showRecord(recordInput);
-                }}
-              >
+              {/* No <form>: the frame's sandbox blocks form submission. */}
+              <div class="row">
                 <div class="setting picker-input">
                   <label class="setting-label" for="preview-record">
                     {texts.previewRecord}
@@ -670,15 +774,26 @@ export const App = ({ attricat, language }: { attricat: FrameAttricat; language:
                       setRecordInput(event.currentTarget.value);
                       if (recordState !== 'loading') setRecordState('idle');
                     }}
+                    onKeyDown={(event) => {
+                      if (event.key === 'Enter' && recordState !== 'loading') {
+                        event.preventDefault();
+                        void showRecord(recordInput);
+                      }
+                    }}
                     placeholder="https://…/records/…"
                     spellcheck={false}
                     value={recordInput}
                   />
                 </div>
-                <button class="button" disabled={recordState === 'loading'} type="submit">
+                <button
+                  class="button"
+                  disabled={recordState === 'loading'}
+                  onClick={() => void showRecord(recordInput)}
+                  type="button"
+                >
                   {recordState === 'loading' ? texts.previewLoading : texts.show}
                 </button>
-              </form>
+              </div>
               <p
                 class={recordError ? 'setting-error' : 'setting-help'}
                 id="preview-record-help"
@@ -745,6 +860,23 @@ export const App = ({ attricat, language }: { attricat: FrameAttricat; language:
               showLabel
             />
             <span class="separator" />
+            <Tool
+              disabled={!can(insertColumns)}
+              icon="columns"
+              label={texts.insertColumns}
+              onPress={() => run(insertColumns)}
+              showLabel
+              title={can(insertColumns) ? undefined : texts.columnsWhere}
+            />
+            <Tool
+              disabled={!can(insertBox)}
+              icon="box"
+              label={texts.insertBox}
+              onPress={() => run(insertBox)}
+              showLabel
+              title={can(insertBox) ? undefined : texts.boxWhere}
+            />
+            <span class="separator" />
             <Tool disabled={!can(undo)} icon="undo" label={texts.undo} onPress={() => run(undo)} />
             <Tool disabled={!can(redo)} icon="redo" label={texts.redo} onPress={() => run(redo)} />
           </div>
@@ -776,6 +908,51 @@ export const App = ({ attricat, language }: { attricat: FrameAttricat; language:
               ))}
               <span class="separator" />
               <Tool icon="trash" label={texts.deleteTable} onPress={() => run(removeTable)} />
+            </div>
+          )}
+          {mode === 'edit' && sideBySide && (
+            <div aria-label={texts.columnTools} class="toolbar toolbar-table" role="toolbar">
+              <span class="toolbar-caption">{texts.columnTools}</span>
+              <Tool
+                disabled={!can(addSideColumn)}
+                icon="columnAdd"
+                label={texts.addSideColumn}
+                onPress={() => run(addSideColumn)}
+                title={sideBySide.count >= maximumSideBySide ? texts.sideBySideLimit(maximumSideBySide) : undefined}
+              />
+              <Tool
+                disabled={!can(removeSideColumn)}
+                icon="columnRemove"
+                label={texts.removeSideColumn}
+                onPress={() => run(removeSideColumn)}
+              />
+              <span class="separator" />
+              <Tool disabled={!can(resizeColumn(-1))} icon="narrower" label={texts.narrower} onPress={() => run(resizeColumn(-1))} />
+              <span class="toolbar-caption" aria-live="polite">
+                {texts.columnWidth(sideBySide.width, maximumWidth)}
+              </span>
+              <Tool disabled={!can(resizeColumn(1))} icon="wider" label={texts.wider} onPress={() => run(resizeColumn(1))} />
+              <span class="separator" />
+              <Tool icon="trash" label={texts.removeColumns} onPress={() => run(removeColumns)} title={texts.removeColumnsHint} />
+            </div>
+          )}
+          {mode === 'edit' && framed && (
+            <div aria-label={texts.boxTools} class="toolbar toolbar-table" role="toolbar">
+              <span class="toolbar-caption">{texts.boxTools}</span>
+              <Tool
+                label={texts.boxBorder}
+                onPress={() => run(toggleBox('border'))}
+                pressed={framed.node.attrs.border === true}
+                showLabel
+              />
+              <Tool
+                label={texts.boxFill}
+                onPress={() => run(toggleBox('fill'))}
+                pressed={framed.node.attrs.fill === true}
+                showLabel
+              />
+              <span class="separator" />
+              <Tool icon="trash" label={texts.removeBox} onPress={() => run(removeBox)} title={texts.removeBoxHint} />
             </div>
           )}
           {mode === 'edit' && picker && (
@@ -827,27 +1004,8 @@ export const App = ({ attricat, language }: { attricat: FrameAttricat; language:
                   {texts.fingerprint}
                 </button>
               </div>
-              <div class="suggest-group" role="group" aria-label={blueprint ? texts.suggestFrom(blueprint.name) : texts.chooseBlueprint}>
-                <div class="suggest-source">
-                  <span class={suggestionState === 'failed' ? 'setting-error' : 'muted small'} role={suggestionState === 'failed' ? 'alert' : undefined}>
-                    {suggestionState === 'loading'
-                      ? texts.suggestLoading
-                      : suggestionState === 'failed'
-                        ? texts.blueprintFailed
-                        : blueprint
-                          ? texts.suggestFrom(blueprint.name)
-                          : texts.suggestNone}
-                  </span>
-                  <button
-                    class="button"
-                    disabled={suggestionState === 'loading'}
-                    onClick={() => void chooseBlueprint()}
-                    onMouseDown={(e) => e.preventDefault()}
-                    type="button"
-                  >
-                    {blueprint ? texts.changeBlueprint : texts.chooseBlueprint}
-                  </button>
-                </div>
+              <div class="suggest-group" role="group" aria-label={texts.suggestFrom(blueprint.name)}>
+                <span class="muted small">{texts.suggestFrom(blueprint.name)}</span>
                 {fields.length > 0 && (
                   <div class="chips">
                     {fields.map((field) => {
@@ -872,18 +1030,6 @@ export const App = ({ attricat, language }: { attricat: FrameAttricat; language:
                   </div>
                 )}
               </div>
-              {suggestions.length > 0 && (
-                <div class="suggest-group" role="group" aria-label={texts.otherTemplates}>
-                  <span class="muted small">{texts.otherTemplates}</span>
-                  <div class="chips">
-                    {suggestions.map((code) => (
-                      <button class="chip" key={code} onClick={() => insert(code)} onMouseDown={(e) => e.preventDefault()} type="button">
-                        {code}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-              )}
             </div>
           )}
 
@@ -892,7 +1038,7 @@ export const App = ({ attricat, language }: { attricat: FrameAttricat; language:
               key={`title-${draft.key}-${language}`}
               kind="title"
               labels={labelsFor(texts, 'title')}
-              onChange={(title) => update({ title })}
+              onChange={(title) => update({ title: title as string })}
               onFocus={() => (target.current = 'title')}
               onView={(view) => (views.current.title = view)}
               value={template.title ?? ''}
@@ -902,17 +1048,17 @@ export const App = ({ attricat, language }: { attricat: FrameAttricat; language:
               key={`body-${draft.key}-${language}`}
               kind="body"
               labels={labelsFor(texts, 'body')}
-              onChange={(body) => update({ body })}
+              onChange={(value) => update({ content: value as Block[] })}
               onFocus={() => (target.current = 'body')}
               onState={setBodyState}
               onView={(view) => (views.current.body = view)}
-              value={template.body}
+              value={content}
             />
           </div>
           {mode === 'preview' &&
             (sample ? (
               <Preview
-                body={template.body}
+                content={content}
                 fingerprint={texts.fingerprintStandIn}
                 label={texts.previewLabel}
                 missingNote={texts.previewMissing}
@@ -924,11 +1070,11 @@ export const App = ({ attricat, language }: { attricat: FrameAttricat; language:
               <p class="notice notice-info">{texts.previewEmpty}</p>
             ))}
           <div class="below-page" hidden={mode !== 'edit'}>
-            <span class={bodyLength > maximumBody ? 'setting-error' : 'muted small'}>
-              {texts.characters(bodyLength, maximumBody)}
+            <span class={bodyLength > maximumText ? 'setting-error' : 'muted small'}>
+              {texts.characters(bodyLength, maximumText)}
             </span>
             <span class="muted small">{codes.length > 0 ? texts.reads(codes.join(', ')) : texts.readsNothing}</span>
-            {blueprint && unknown.length > 0 && (
+            {unknown.length > 0 && (
               <span class="muted small">{texts.notInBlueprint(blueprint.name, unknown.join(', '))}</span>
             )}
           </div>
@@ -937,11 +1083,6 @@ export const App = ({ attricat, language }: { attricat: FrameAttricat; language:
               {pageError}
             </p>
           )}
-          {lines.map((line) => (
-            <p class="setting-error" key={line} role="alert">
-              {texts.lineProblem(line)}
-            </p>
-          ))}
           {mode === 'edit' && <p class="muted small">{texts.shortcuts}</p>}
         </section>
       </div>

@@ -17,6 +17,9 @@ button, input, select { font: inherit; color: inherit; }
 .app { padding: 20px 24px 32px; max-width: 1280px; }
 .app-header { display: flex; justify-content: space-between; align-items: flex-start; gap: 16px; margin-bottom: 16px; }
 .app-title { font-size: 22px; line-height: 1.3; font-weight: 600; margin: 0 0 4px; }
+.app-start { display: grid; gap: 12px; justify-items: start; }
+.app-start .app-title { margin: 0; }
+.app-start .muted { max-width: 72ch; }
 
 .button { display: inline-flex; align-items: center; gap: 6px; min-height: 32px; padding: 0 12px; border: 1px solid var(--ac-border-default); border-radius: var(--ac-radius-control); background: var(--ac-background-surface); cursor: pointer; white-space: nowrap; }
 .button:hover:not(:disabled) { background: var(--ac-action-hover); }
@@ -42,7 +45,7 @@ button:focus-visible, input:focus-visible, select:focus-visible, .editor:focus-v
 .list-name { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--ac-semantic-warning-main); flex: none; }
 
-.work { display: grid; gap: 12px; min-width: 0; }
+.work { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; min-width: 0; }
 .actions { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 8px; }
 .settings { border: 0; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 12px 16px; }
 .setting { display: grid; gap: 4px; align-content: start; }
@@ -75,6 +78,7 @@ button:focus-visible, input:focus-visible, select:focus-visible, .editor:focus-v
 .chip[aria-disabled='true'] code { color: var(--ac-text-disabled); }
 .suggest-source { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .suggest-group { display: grid; gap: 4px; }
+.blueprint-bar { margin-top: 8px; }
 
 [hidden] { display: none !important; }
 .tabs { display: flex; gap: 4px; border-bottom: 1px solid var(--ac-border-default); }
@@ -120,5 +124,16 @@ button:focus-visible, input:focus-visible, select:focus-visible, .editor:focus-v
 .editor-title.is-empty::before { font-size: .6em; line-height: 2.1; }
 .page .editor:focus-visible { outline: 1px dashed var(--ac-border-strong); outline-offset: 6px; }
 .ProseMirror-gapcursor { display: none; }
+.layout-columns { display: flex; gap: calc(16 * var(--pt)); align-items: flex-start; }
+.layout-column { flex: 1 1 0; min-width: 0; }
+.layout-box { padding: calc(8 * var(--pt)); border-radius: calc(2 * var(--pt)); }
+.layout-box-border { border: calc(0.5 * var(--pt)) solid #999; }
+.layout-box-fill { background: #f2f2f2; }
+.layout-column > *, .layout-box > * { margin: 0; }
+.layout-column > * + *, .layout-box > * + * { margin-top: calc(8 * var(--pt)); }
+/* In the editor, where a column or a box ends; the PDF draws no outline. */
+.editor .layout-column { outline: 1px dashed #c9d3ea; outline-offset: 3px; }
+.editor .layout-box:not(.layout-box-border) { outline: 1px dashed #c9d3ea; outline-offset: -1px; }
+.preview .preview-gap { height: calc(8 * var(--pt)); }
 .below-page { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 8px; width: calc(595 * var(--pt)); max-width: 100%; margin: 0 auto; }
 `;

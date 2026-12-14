@@ -1,6 +1,6 @@
 /* The ProseMirror editors of the Templates application: a body editor and
  * a one-line title editor, the commands the toolbar runs, and the rules
- * that keep tables in a shape the body text can say. */
+ * that keep tables, columns and boxes in a shape the blocks can say. */
 import { baseKeymap, setBlockType } from 'prosemirror-commands';
 import { history, redo, undo } from 'prosemirror-history';
 import { InputRule, inputRules } from 'prosemirror-inputrules';
@@ -19,14 +19,15 @@ import {
   tableEditing,
 } from 'prosemirror-tables';
 import { EditorView, type NodeView } from 'prosemirror-view';
+import { maximumSideBySide, maximumWidth, type Block } from '../templates';
 import {
   bodySchema,
-  parseBody,
+  fromBlocks,
   parseTitle,
   recordValues,
-  serializeBody,
   serializeTitle,
   titleSchema,
+  toBlocks,
   withFields,
   type Align,
 } from './document';
@@ -44,7 +45,16 @@ export type Labels = {
 
 /* ------------------------------------------------------------ commands -- */
 
-const { paragraph, heading, table, table_row, table_header, table_cell, rule, all_values, hard_break } = bodySchema.nodes;
+const { paragraph, heading, table, table_row, table_header, table_cell, rule, all_values, hard_break, columns, column, box } =
+  bodySchema.nodes;
+
+/* The innermost node of `type` around the selection, and where it starts. */
+const around = (state: EditorState, type: NodeType): { node: Node; pos: number } | null => {
+  const { $from } = state.selection;
+  for (let depth = $from.depth; depth > 0; depth -= 1)
+    if ($from.node(depth).type === type) return { node: $from.node(depth), pos: $from.before(depth) };
+  return null;
+};
 
 export const setParagraph = setBlockType(paragraph);
 export const setHeading = (level: 1 | 2) => setBlockType(heading, { level });
@@ -60,27 +70,30 @@ export const insertField =
     return true;
   };
 
-/* Replaces the selection with a block, splitting the paragraph it is in.
- * The cursor goes into a table's first cell, or after any other block,
- * into a paragraph added for it at the end of the body. */
+/* Replaces the selection with a block, splitting the paragraph it is in,
+ * where `allowed` says it may go. The cursor goes into the block when it
+ * holds text (a table, columns, a box), or else after it, into a paragraph
+ * added for it when nothing to type in follows. */
 const insertBlock =
-  (create: () => Node): Command =>
+  (create: () => Node, allowed: (state: EditorState) => boolean = () => true): Command =>
   (state, dispatch) => {
-    if (isInTable(state) || !state.selection.$from.parent.isTextblock) return false;
+    if (isInTable(state) || !state.selection.$from.parent.isTextblock || !allowed(state)) return false;
     if (!dispatch) return true;
     const node = create();
     const tr = state.tr.replaceSelectionWith(node, false);
-    if (!tr.doc.lastChild?.isTextblock) tr.insert(tr.doc.content.size, paragraph.create());
     let at = -1;
-    tr.doc.forEach((child, offset) => {
-      if (child === node) at = offset;
+    tr.doc.descendants((child, pos) => {
+      if (at >= 0 || child === node) {
+        if (at < 0) at = pos;
+        return false;
+      }
+      return true;
     });
-    if (at >= 0)
-      tr.setSelection(
-        node.type === table
-          ? TextSelection.create(tr.doc, at + 3)
-          : Selection.near(tr.doc.resolve(at + node.nodeSize)),
-      );
+    if (at >= 0) {
+      const after = at + node.nodeSize;
+      if (!tr.doc.resolve(after).nodeAfter?.isTextblock) tr.insert(after, paragraph.create());
+      tr.setSelection(node.isLeaf ? Selection.near(tr.doc.resolve(after)) : Selection.near(tr.doc.resolve(at + 1)));
+    }
     dispatch(tr.scrollIntoView());
     return true;
   };
@@ -94,6 +107,98 @@ export const insertTable = insertBlock(() =>
   ]),
 );
 
+/* Two columns side by side; only on the page itself, not in columns or a
+ * box. */
+export const insertColumns = insertBlock(
+  () => columns.create(null, [column.create(null, paragraph.create()), column.create(null, paragraph.create())]),
+  (state) => state.selection.$from.depth === 1,
+);
+
+/* A framed box; anywhere but in another box. */
+export const insertBox = insertBlock(
+  () => box.create({ border: true, fill: false }, paragraph.create()),
+  (state) => around(state, box) === null,
+);
+
+/* The columns around the selection: how many, and the width and place of
+ * the column the selection is in. */
+export const columnsAt = (state: EditorState) => {
+  const found = around(state, columns);
+  const current = around(state, column);
+  if (!found || !current) return null;
+  let index = 0;
+  found.node.forEach((_child, offset, childIndex) => {
+    if (found.pos + 1 + offset === current.pos) index = childIndex;
+  });
+  return { count: found.node.childCount, index, width: current.node.attrs.width as number, ...found, column: current };
+};
+
+export const addSideColumn: Command = (state, dispatch) => {
+  const at = columnsAt(state);
+  if (!at || at.count >= maximumSideBySide) return false;
+  if (dispatch) {
+    const after = at.column.pos + at.column.node.nodeSize;
+    const tr = state.tr.insert(after, column.create(null, paragraph.create()));
+    dispatch(tr.setSelection(Selection.near(tr.doc.resolve(after + 1))).scrollIntoView());
+  }
+  return true;
+};
+
+export const removeSideColumn: Command = (state, dispatch) => {
+  const at = columnsAt(state);
+  if (!at || at.count <= 2) return false;
+  if (dispatch) dispatch(state.tr.delete(at.column.pos, at.column.pos + at.column.node.nodeSize).scrollIntoView());
+  return true;
+};
+
+/* Makes the column the selection is in wider or narrower than the others. */
+export const resizeColumn =
+  (by: 1 | -1): Command =>
+  (state, dispatch) => {
+    const at = columnsAt(state);
+    const width = (at?.width ?? 0) + by;
+    if (!at || width < 1 || width > maximumWidth) return false;
+    if (dispatch) dispatch(state.tr.setNodeMarkup(at.column.pos, undefined, { width }));
+    return true;
+  };
+
+/* Takes the columns apart: their blocks follow one another again. */
+export const removeColumns: Command = (state, dispatch) => {
+  const at = columnsAt(state);
+  if (!at) return false;
+  if (dispatch) {
+    const blocks: Node[] = [];
+    at.node.forEach((child) => child.forEach((block) => blocks.push(block)));
+    dispatch(state.tr.replaceWith(at.pos, at.pos + at.node.nodeSize, blocks).scrollIntoView());
+  }
+  return true;
+};
+
+/* The box around the selection, and how it looks. */
+export const boxAt = (state: EditorState) => around(state, box);
+
+export const toggleBox =
+  (attribute: 'border' | 'fill'): Command =>
+  (state, dispatch) => {
+    const found = boxAt(state);
+    if (!found) return false;
+    if (dispatch)
+      dispatch(state.tr.setNodeMarkup(found.pos, undefined, { ...found.node.attrs, [attribute]: !found.node.attrs[attribute] }));
+    return true;
+  };
+
+/* Takes the box away; what it held stays. */
+export const removeBox: Command = (state, dispatch) => {
+  const found = boxAt(state);
+  if (!found) return false;
+  if (dispatch) {
+    const blocks: Node[] = [];
+    found.node.forEach((block) => blocks.push(block));
+    dispatch(state.tr.replaceWith(found.pos, found.pos + found.node.nodeSize, blocks).scrollIntoView());
+  }
+  return true;
+};
+
 export const addRow = addRowAfter;
 export const removeRow = deleteRow;
 export const removeColumn = deleteColumn;
@@ -101,12 +206,7 @@ export const removeTable = deleteTable;
 export const addColumn: Command = (state, dispatch) =>
   isInTable(state) && selectedRect(state).map.width < maximumColumns && addColumnAfter(state, dispatch);
 
-const tableAround = (state: EditorState): { node: Node; pos: number } | null => {
-  const { $from } = state.selection;
-  for (let depth = $from.depth; depth > 0; depth -= 1)
-    if ($from.node(depth).type === table) return { node: $from.node(depth), pos: $from.before(depth) };
-  return null;
-};
+const tableAround = (state: EditorState) => around(state, table);
 
 export const hasHeaderRow = (tableNode: Node) => {
   const first = tableNode.firstChild;
@@ -167,7 +267,7 @@ const tableShape = new Plugin({
     if (!transactions.some((transaction) => transaction.docChanged)) return null;
     const tr = state.tr;
     state.doc.descendants((node, pos) => {
-      if (node.type !== table) return node.type.name === 'doc';
+      if (node.type !== table) return node.type === columns || node.type === column || node.type === box;
       const first = node.firstChild;
       const header = first !== null && first.content.content.some((cell) => cell.type === table_header);
       const aligns: Align[] = [];
@@ -187,6 +287,27 @@ const tableShape = new Plugin({
       return false;
     });
     return tr.docChanged ? tr : null;
+  },
+});
+
+/* A page, a column or a box always ends in a paragraph, so there is
+ * somewhere to type after a table, columns or a box. */
+const roomAfter = new Plugin({
+  appendTransaction: (transactions, _old, state) => {
+    if (!transactions.some((transaction) => transaction.docChanged)) return null;
+    const ends: number[] = [];
+    const visit = (node: Node, start: number) => {
+      if (!node.lastChild?.isTextblock) ends.push(start + node.content.size);
+      node.forEach((child, offset) => {
+        if (child.type === columns) child.forEach((part, partOffset) => visit(part, start + offset + 1 + partOffset + 1));
+        else if (child.type === box) visit(child, start + offset + 1);
+      });
+    };
+    visit(state.doc, 0);
+    if (ends.length === 0) return null;
+    const tr = state.tr;
+    for (const end of ends.sort((a, b) => b - a)) tr.insert(end, paragraph.create());
+    return tr;
   },
 });
 
@@ -292,12 +413,15 @@ const placeholder = (text: string) =>
 
 export type EditorKind = 'body' | 'title';
 
+/* A body is edited as blocks, a title as text. */
+export type EditorValue = string | Block[];
+
 export type EditorOptions = {
   kind: EditorKind;
-  value: string;
+  value: EditorValue;
   labels: Labels;
   editable: boolean;
-  onChange: (text: string) => void;
+  onChange: (value: EditorValue) => void;
   onState: (state: EditorState) => void;
   onFocus: () => void;
 };
@@ -348,17 +472,18 @@ const plugins = (kind: EditorKind, labels: Labels) => {
     keymap(keys),
     keymap(baseKeymap),
     history(),
-    ...(kind === 'body' ? [tableEditing(), tableShape] : []),
+    ...(kind === 'body' ? [tableEditing(), tableShape, roomAfter] : []),
     placeholder(labels.placeholder),
   ];
 };
 
 export const createEditor = (place: HTMLElement, options: EditorOptions): EditorView => {
   const { kind, labels } = options;
-  const doc = kind === 'body' ? parseBody(options.value) : parseTitle(options.value);
-  const serialize = kind === 'body' ? serializeBody : serializeTitle;
+  const doc = kind === 'body' ? fromBlocks(options.value as Block[]) : parseTitle(options.value as string);
+  const valueOf = (doc: Node): EditorValue => (kind === 'body' ? toBlocks(doc) : serializeTitle(doc));
+  const keyOf = (value: EditorValue) => (typeof value === 'string' ? value : JSON.stringify(value));
   const state = EditorState.create({ doc, plugins: plugins(kind, labels) });
-  let last = serialize(state.doc);
+  let last = keyOf(valueOf(state.doc));
   const view: EditorView = new EditorView(place, {
     state,
     editable: () => options.editable,
@@ -375,19 +500,17 @@ export const createEditor = (place: HTMLElement, options: EditorOptions): Editor
     },
     transformPasted: (slice) => withFields(view.state.schema, slice),
     transformPastedText: kind === 'title' ? (text) => text.replace(/\s*\n\s*/g, ' ') : undefined,
-    handleTextInput: (editorView, _from, _to, text) =>
-      // A `|` would split a table cell in two when the body is read again.
-      text.includes('|') && isInTable(editorView.state),
     handleDOMEvents: { focus: () => (options.onFocus(), false) },
     dispatchTransaction: (transaction: Transaction) => {
       const next = view.state.apply(transaction);
       view.updateState(next);
       options.onState(next);
       if (transaction.docChanged) {
-        const text = serialize(next.doc);
-        if (text !== last) {
-          last = text;
-          options.onChange(text);
+        const value = valueOf(next.doc);
+        const key = keyOf(value);
+        if (key !== last) {
+          last = key;
+          options.onChange(value);
         }
       }
     },

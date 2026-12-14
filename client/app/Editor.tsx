@@ -4,13 +4,13 @@
 import type { EditorState } from 'prosemirror-state';
 import type { EditorView } from 'prosemirror-view';
 import { useEffect, useRef } from 'preact/hooks';
-import { createEditor, type EditorKind, type Labels } from './editing';
+import { createEditor, type EditorKind, type EditorValue, type Labels } from './editing';
 
 type Props = {
   kind: EditorKind;
-  value: string;
+  value: EditorValue;
   labels: Labels;
-  onChange: (text: string) => void;
+  onChange: (value: EditorValue) => void;
   onState?: (state: EditorState) => void;
   onFocus?: () => void;
   onView?: (view: EditorView | null) => void;
@@ -26,7 +26,7 @@ export const Editor = ({ kind, value, labels, onChange, onState, onFocus, onView
       value,
       labels,
       editable: true,
-      onChange: (text) => latest.current.onChange(text),
+      onChange: (value) => latest.current.onChange(value),
       onState: (state) => latest.current.onState?.(state),
       onFocus: () => latest.current.onFocus?.(),
     });

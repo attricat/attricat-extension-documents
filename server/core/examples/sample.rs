@@ -1,6 +1,10 @@
-//! Renders a template for sample values: `cargo run -p attricat-documents-core --example sample -- out.pdf`.
+//! Renders a template for sample values:
+//! `cargo run -p attricat-documents-core --example sample -- out.pdf [template] [copies]`.
+//! With a number of copies, they are merged into one PDF as a combined run
+//! writes it.
 
-use attricat_documents_core::render::document;
+use attricat_documents_core::merge::{MergeState, append, finish};
+use attricat_documents_core::render::{document, pages};
 use attricat_documents_core::template::{Values, builtins};
 
 struct Record(Vec<(String, String)>);
@@ -47,7 +51,22 @@ fn main() {
         .into_iter()
         .find(|template| template.id == id)
         .expect("a built-in template");
-    let (bytes, outcome) = document(&template, &record);
-    println!("{} bytes, missing {:?}", bytes.len(), outcome.missing);
+    let copies: usize = std::env::args().nth(3).map_or(0, |n| n.parse().unwrap());
+    if copies == 0 {
+        let (bytes, outcome) = document(&template, &record).expect("the template sets");
+        println!("{} bytes, missing {:?}", bytes.len(), outcome.missing);
+        std::fs::write(path, bytes).unwrap();
+        return;
+    }
+    let mut bytes = Vec::new();
+    let mut state = MergeState::default();
+    for _ in 0..copies {
+        let (pdf, _) = pages(&template, &record).expect("the template sets");
+        let (piece, next) = append(&state, &pdf).expect("the pages merge");
+        bytes.extend_from_slice(&piece);
+        state = next;
+    }
+    bytes.extend_from_slice(&finish(&state, &template.name));
+    println!("{} bytes, {} pages", bytes.len(), state.page_count());
     std::fs::write(path, bytes).unwrap();
 }

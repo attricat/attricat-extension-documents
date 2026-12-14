@@ -8,10 +8,10 @@
 // replaces the installed release with that archive, grants what the manifest
 // asks for and enables it; without it, the extension must already be enabled.
 //
-// The script writes a template of its own in the Document templates
-// application, creates a uniquely named blueprint and a record, generates the
-// record's document from the record page in a real browser, and checks the
-// file and what the run left on the record.
+// The script creates a uniquely named blueprint and a record, writes a
+// template for that blueprint in the Document templates application,
+// generates the record's document from the record page in a real browser,
+// and checks the file and what the run left on the record.
 
 import { readFileSync } from 'node:fs';
 import { chromium } from '@playwright/test';
@@ -141,18 +141,19 @@ await browserContext.addCookies([
 const page = await browserContext.newPage();
 
 try {
-  await step('templates application: a template is written and saved', async () => {
+  await step('templates application: a template is written and saved for a blueprint', async () => {
     await page.goto(`${WEB}/extensions/${EXTENSION}/templates`);
     const app = page.frameLocator('iframe[sandbox]').first();
     await app.getByRole('heading', { name: 'Document templates' }).waitFor({ timeout: 90_000 });
-    // Templates an earlier run left behind go first.
-    const leftover = app.getByRole('button', { name: /^A-e2e sheet/ });
-    while ((await leftover.count()) > 0) {
-      await leftover.first().click();
-      await app.getByRole('button', { name: 'Delete', exact: true }).first().click();
-      await app.getByRole('alertdialog').getByRole('button', { name: 'Delete' }).click();
-      await app.getByText('Deleted.').waitFor();
-    }
+    // The first visit asks for a blueprint; later ones open the last one.
+    await app.getByRole('button', { name: /^(Choose a blueprint…|Other blueprint…)$/ }).click();
+    // Attricat draws the picker outside the frame.
+    const picker = page.getByRole('dialog', { name: 'Write templates for a blueprint' });
+    await picker.getByRole('combobox', { name: 'Blueprint' }).click({ timeout: 30_000 });
+    await page.getByRole('option', { name: `Documents e2e ${suffix}` }).click();
+    await picker.getByRole('button', { name: 'Choose' }).click();
+    // A new blueprint has no templates: the built-in ones apply to it.
+    await app.getByText(`No templates are saved for Documents e2e ${suffix} yet`, { exact: false }).waitFor({ timeout: 30_000 });
     await app.getByRole('button', { name: 'New template' }).click();
     await app.getByLabel('Name', { exact: true }).fill(template.name);
     await app.getByLabel('ID', { exact: true }).fill(template.id);
@@ -175,17 +176,10 @@ try {
     await app.getByText('Saved.').waitFor({ timeout: 30_000 });
   });
 
-  await step('insert field: a blueprint’s fields are suggested, and kept for the template', async () => {
+  await step('insert field: the blueprint’s fields are suggested', async () => {
     const app = page.frameLocator('iframe[sandbox]').first();
-    const fieldsOf = `Fields of Documents e2e ${suffix}`;
     await app.getByRole('button', { name: 'Insert field' }).click();
-    await app.getByRole('button', { name: 'Choose a blueprint…' }).click();
-    // Attricat draws the picker outside the frame.
-    const picker = page.getByRole('dialog', { name: 'Blueprint for field suggestions' });
-    await picker.getByRole('combobox', { name: 'Blueprint' }).click({ timeout: 30_000 });
-    await page.getByRole('option', { name: `Documents e2e ${suffix}` }).click();
-    await picker.getByRole('button', { name: 'Choose' }).click();
-    const fields = app.getByRole('group', { name: fieldsOf });
+    const fields = app.getByRole('group', { name: `Fields of Documents e2e ${suffix}` });
     await fields.waitFor({ timeout: 30_000 });
     for (const code of ['title', 'price', 'colour'])
       if ((await fields.getByRole('button', { name: new RegExp(`^${code}`) }).getAttribute('aria-disabled')) !== null)
@@ -193,11 +187,10 @@ try {
     const datasheet = fields.getByRole('button', { name: /^datasheet:/ });
     if ((await datasheet.getAttribute('aria-disabled')) !== 'true') throw new Error('a file field is offered');
     if (shots) await page.screenshot({ path: `${shots}/suggestions.png`, fullPage: true });
-    // A visit later, the template still suggests that blueprint's fields.
+    // A visit later, the same blueprint's templates open.
     await page.reload();
     await app.getByRole('heading', { name: 'Document templates' }).waitFor({ timeout: 90_000 });
-    await app.getByRole('button', { name: 'Insert field' }).click();
-    await app.getByRole('group', { name: fieldsOf }).waitFor({ timeout: 30_000 });
+    await app.getByRole('button', { name: template.name }).waitFor({ timeout: 30_000 });
   });
 
   await step('record action: the dialog generates the record’s document', async () => {

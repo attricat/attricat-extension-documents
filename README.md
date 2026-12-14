@@ -30,7 +30,7 @@ picker either.
 | `artifacts.write` | Store the generated files. |
 | `storage.extension` | Keep the templates the Document templates application saves. |
 | `client.records.pick` | Let the Document templates application ask you to choose a record to preview, in Attricat's own record picker. It learns only the record you chose. |
-| `client.blueprints.pick` | Let the Document templates application ask you which blueprint's fields to suggest, in Attricat's own blueprint picker. It learns only the blueprint you chose. |
+| `client.blueprints.pick` | Let the Document templates application ask you which blueprint's templates to write, in Attricat's own blueprint picker. It learns only the blueprint you chose. |
 | `client.operations.start`, `client.operations.read`, `client.operations.cancel` | Start a run from the dialog, follow it, download its files and cancel it. |
 | `client.action_dialog`, `client.record_action`, `client.explorer_row_action`, `client.explorer_bulk_action` | Show the actions and the dialog. |
 | `attricat.write`, `artifacts.read` (optional) | Save each generated document to a file field of its record. Grant them only if a template does that. |
@@ -58,38 +58,51 @@ files stay under **Profile → Extension runs** for 30 days.
 
 ## Templates
 
+Each blueprint has its own templates. **Generate document…** offers a record
+only its blueprint's templates, and a run can use no others.
+
 Templates are written in the **Document templates** application. Attricat
 links it in the sidebar, in the extension group; a workspace administrator
-can promote it into the main navigation. It lists the templates on the left
+can promote it into the main navigation. It shows one blueprint's templates
+at a time. The first visit asks for a blueprint in Attricat's own blueprint
+picker; later visits open the one last open in that browser. Switch
+with **Blueprint** at the top, or **Other blueprint…** for one that has no
+templates yet. The application lists the blueprint's templates on the left
 and shows the one being edited as the page it prints:
 
 - Type text, and choose **Heading** or **Subheading** for a section title.
   `# ` and `## ` at the start of a line do the same, and `---` draws a line.
   Enter starts a new paragraph, Shift+Enter a new line in the same one.
-- **Insert field** prints a record's value: type its attribute code, or pick
-  one of the fields it suggests, one that other templates use, **Record ID**
-  or **Fingerprint**. Typing `{{ price }}` in the text inserts the field too.
-  Choose a blueprint there and it suggests that blueprint's fields by name;
-  fields that don't print, such as files and linked records, are shown but
-  can't be inserted. Each template remembers its blueprint. Until one is
-  chosen, the blueprint of the first record you preview is used. Below the
-  page, the template's fields that the blueprint doesn't have are named; this
-  is only a hint, since one template can serve several blueprints.
+- **Insert field** prints a record's value. Pick one of the blueprint's
+  fields, shown by name, **Record ID** or **Fingerprint**, or type an
+  attribute code. Typing `{{ price }}` in the
+  text inserts the field too. Fields that don't print, such as files and
+  linked records, are shown but can't be inserted. Below the page, the
+  template's fields that the blueprint doesn't have are named.
 - **Table** adds a table with a header row. Tab moves to the next cell and
   adds a row at the end; the table tools add and remove rows and columns and
   align a column. Columns can be aligned when the table has a header row.
 - **All values** prints every saved value of the record as a table.
+- **Columns** puts two columns side by side, each with its own headings,
+  text, tables and boxes. The column tools add a third, remove one, make the
+  one you're in wider or narrower than the others, or take the columns apart
+  again. Columns go on the page itself, not inside other columns or a box.
+- **Box** frames what you put in it. The box tools turn its border and its
+  grey background on and off, or remove the box and keep what it holds. A
+  box can go in a column, but not in another box.
 
 **Preview** shows the document a record gets. Click **Choose a record…** and
-pick one in Attricat's record picker, or paste a record's ID or the link to
-its page. The template is then filled in with its values, unsaved changes
+pick one of the blueprint's records in Attricat's record picker, or paste a
+record's ID or the link to its page. The template is then filled in with its values, unsaved changes
 included. It prints values as a run in the default context does. The picker
 and the read both run as the person previewing, so it shows only records they
 may read. Records previewed during the visit stay a click away.
 
 A template also has a name, an ID (used in file names: `datasheet-1.pdf`,
 `datasheet.zip`), a page size (A4 or Letter) and a one-line title, which can
-hold fields too. An installation has up to 12 templates.
+hold fields too. A blueprint has up to 12 templates; a template's ID is
+unique among its blueprint's. A template holds up to 8,000 characters of
+text, 300 blocks and 100 fields.
 
 Anyone who can read records can open the application. Saving or deleting a
 template needs permission to edit records across the workspace, because
@@ -97,14 +110,21 @@ Attricat lets only such people change an extension's storage. If someone
 else saved the same template meanwhile, saving fails instead of overwriting
 their version; reload to see it.
 
-Until a template is saved, the built-in **Summary sheet** (every saved
-value) and **Datasheet** apply. Saving the first template keeps the ones that
-applied, and deleting the last one brings the built-in ones back. A run uses
-its template as it was when the run started.
+Until a blueprint has a template, the built-in **Summary sheet** (every saved
+value) and **Datasheet** apply to its records. Saving its first template
+keeps the ones that applied, and deleting its last one brings them back. A
+run uses its template as it was when the run started.
+
+Templates saved by Documents 0.5.0 or earlier belong to no blueprint. They
+apply, in place of the built-in ones, to every blueprint that has no
+templates of its own yet. Open a blueprint in the application and save a
+template there to copy them all to that blueprint, where they can be changed
+without affecting the others.
 
 ### Keep the document on the record
 
-A template can name a file field (**Save to file field**). When separate
+A template can name a file field of its blueprint (**Save to file field**,
+which suggests them). When separate
 PDFs are generated, each record's document is then also saved to that field
 of the record, in the context the run was started in, named after the
 document's title. A field that holds one file gets the new document in place
@@ -112,32 +132,24 @@ of the old one; a field that holds several gets it added.
 Generating an unchanged document again adds nothing.
 
 This needs Attricat 1.42.0 or newer, the two optional permissions above, a
-field that accepts PDF files, and a person who may edit the record: the file
-is saved as them. A document that cannot be saved is still generated and
+field that accepts PDF files, and a person who may edit the record, since the
+file is saved as them. A document that cannot be saved is still generated and
 downloadable; the record counts as failed, with the reason on the run page
 and in `report.json`. ZIP and combined output save nothing to records.
 
-### The template text
+### Fields
 
-The application saves each template as text, and shows that text as the page
-it prints; the toolbar writes it for you. The tables below describe that
-text.
-
-| In the title or body | Prints |
+| A field | Prints |
 | --- | --- |
-| `{{ attribute_code }}` | The record's saved value, resolved in the run's context with context fallback. `-` in the body when the record has none. |
-| `{{ record.id }}` | The record's ID. |
-| `{{ record.fingerprint }}` | The first 16 hex digits of a SHA-256 over what was captured from the record. |
+| an attribute code, `{{ attribute_code }}` | The record's saved value, resolved in the run's context with context fallback. `-` in the body when the record has none. |
+| **Record ID**, `{{ record.id }}` | The record's ID. |
+| **Fingerprint**, `{{ record.fingerprint }}` | The first 16 hex digits of a SHA-256 over what was captured from the record. |
 
-| A body line | Becomes |
-| --- | --- |
-| `# Heading`, `## Smaller heading` | A section heading. |
-| `---` | A line across the page. |
-| `\| Field \| Value \|` | A table row; cells wrap, and a table continues on the next page with its header repeated. |
-| `\|---\|---:\|` under the first row | Makes that row the header. `---:` aligns a column right, `:---:` centres it. |
-| `{{ record.values }}` alone | Every saved value, as a table of attribute codes and values. |
-| an empty line | A gap. |
-| anything else | A paragraph; each line of the template starts a new line. |
+The application saves a template's content as blocks (headings, paragraphs,
+lines, tables, all values, columns and boxes) in the extension's storage.
+Templates saved by Documents 0.6.0 or earlier were saved as text, with
+`# Heading`, `---`, `| table | rows |` and `{{ record.values }}` lines; they
+print as before, and are saved as blocks the next time someone saves them.
 
 A title that comes out empty prints the record's ID. A long document
 continues on more pages; each has the template's name and `page / pages` at
@@ -168,9 +180,9 @@ can offer an action only to records with or without the tag
 ## Limits
 
 - Up to 50 records in a run.
-- Text is set left to right without kerning or complex-script shaping, so
-  Arabic, Hebrew and Indic scripts do not render correctly. A character the
-  fonts lack prints as `?`.
+- Documents are set in IBM Plex Sans, which covers Latin (including Central
+  European), Cyrillic and Greek. A character it lacks prints as an empty
+  box.
 - Images and values of linked records cannot be printed yet.
 
 ## Develop
@@ -183,24 +195,34 @@ pnpm install
 just check   # fmt, clippy, Rust and UI tests
 just pack    # dist/attricat-documents-<version>.tar.zst
 cargo run -p attricat-documents-core --example sample -- sample.pdf datasheet
+cargo run -p attricat-documents-core --example sample -- combined.pdf datasheet 3
 ```
 
 | Part | Where |
 | --- | --- |
-| Templates, marks, value formatting, PDF layout and the ZIP writer: host-independent, tested natively | `server/core` |
+| Templates and their blocks, value formatting, setting documents with Typst, merging records' PDFs into a combined one, and the ZIP writer: host-independent, tested natively | `server/core` |
 | The `generate-documents` operation on `attricat:host@1.4.0` | `server/component` |
 | The generate dialog (native UI), where templates are kept, and the texts in English and Polish | `client` |
-| The Document templates application (Frame UI, Preact and ProseMirror): the editor's schema and its conversion to and from template text are in `document.ts`, the preview's value formatting in `sample.ts`, field suggestions in `suggestions.ts` | `client/app` |
+| The Document templates application (Frame UI, Preact and ProseMirror): the editor's schema and its conversion to and from blocks (and from 0.6.0's text) are in `document.ts`, the preview's value formatting in `sample.ts`, field suggestions in `suggestions.ts` | `client/app` |
 | The built-in templates, read by both the server and the UI | `templates/builtins.json` |
 | Browser and API checks against a running Attricat | `e2e/verify.mjs` |
 
-The PDF writer is the SDK's [`attricat-pdf`](https://github.com/attricat/attricat-extension-sdk/tree/main/crates/attricat-pdf)
-crate, pinned to an SDK release tag in `server/core/Cargo.toml`.
+Documents are set with [Typst](https://github.com/typst/typst), compiled
+into the server component (`server/core/src/render.rs`). A template's
+blocks become Typst markup in which every piece of text, the template's and
+the record's, is a string literal, so no value can change the layout. Typst
+sets each record on its own: a combined PDF is written a record per batch by
+copying each record's pages into it (`server/core/src/merge.rs`), since
+fifty records in one Typst run don't fit the host's 32 MiB and fuel limits.
+The fonts, IBM Plex Sans Regular and SemiBold under the SIL Open Font
+License, are in `server/core/fonts`. The component is about 25 MB, within
+the host's 32 MiB limit.
 
 The template checks exist twice: `server/core/src/template.rs` decides, and
 `client/templates.ts` repeats them so the editor can point at a mistake while
-someone types. Likewise, `client/app/document.ts` reads and writes the text
-the way `template::blocks` parses it, and `client/library.ts` picks templates
+someone types. Likewise, `client/app/document.ts` reads 0.6.0's text the
+way `template::blocks` parses it, `client/app/Preview.tsx` draws blocks as
+`render.rs` sets them, and `client/library.ts` picks templates
 the way `template::resolve` does, and `client/app/sample.ts` prints values
 the way `server/core/src/format.rs` and the operation's `scalar_text` do, and `client/app/suggestions.ts` offers the value types `scalar_text` prints. Change them together.
 
@@ -215,7 +237,7 @@ signed-in owner's session file:
 
 ```sh
 ATTRICAT_URL=http://127.0.0.1:<web-port> ATTRICAT_SESSION_FILE=.session \
-  ATTRICAT_ARCHIVE=dist/attricat-documents-0.5.0.tar.zst just e2e
+  ATTRICAT_ARCHIVE=dist/attricat-documents-0.7.1.tar.zst just e2e
 ```
 
 ## License

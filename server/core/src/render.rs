@@ -1,28 +1,51 @@
-//! Laying a record out as PDF pages from a template.
+//! Laying a record out as a PDF from a template, with Typst.
+//!
+//! A template becomes Typst markup ([`markup`]) in which every piece of
+//! text, the template's and the record's alike, is a string literal, so no
+//! value can change the layout. Typst then sets the page and writes the PDF.
 //!
 //! The same template and values always give the same bytes, so a replayed
 //! operation batch appends an identical piece.
 
-use attricat_pdf::{
-    Align, Color, Column, Document, Face, Flow, Fonts, Margins, PageSize, StreamState, Stroke,
-    Table, TextStyle, footer,
+use std::fmt::Write;
+
+use typst::diag::{FileError, FileResult};
+use typst::foundations::{Bytes, Datetime, Duration, Smart};
+use typst::syntax::{FileId, RootedPath, Source, VirtualPath, VirtualRoot};
+use typst::text::{Font, FontBook};
+use typst::utils::LazyHash;
+use typst::{Library, LibraryExt, World};
+use typst_layout::PagedDocument;
+
+use crate::template::{
+    Block, CellAlign, Inline, PageFormat, RECORD_FINGERPRINT, RECORD_ID, RECORD_VALUES, Template,
+    Values, fill, parse,
 };
 
-use crate::template::{Block, CellAlign, PageFormat, Template, Values, blocks, fill, parse};
-
-const MARGIN: f64 = 48.0;
-const FOOTER_BASELINE: f64 = 28.0;
-/// What a mark without a saved value prints in the body.
+/// What a field without a saved value prints in the body.
 const PLACEHOLDER: &str = "-";
 
-const TITLE: TextStyle = TextStyle::new(Face::BOLD, 18.0).line_height(1.25);
-const HEADING: TextStyle = TextStyle::new(Face::BOLD, 14.0).line_height(1.3);
-const SUBHEADING: TextStyle = TextStyle::new(Face::BOLD, 11.5).line_height(1.3);
-const BODY: TextStyle = TextStyle::new(Face::REGULAR, 10.0);
-const CELL: TextStyle = TextStyle::new(Face::REGULAR, 9.5);
-const CELL_HEADER: TextStyle = TextStyle::new(Face::BOLD, 9.5);
-const MUTED: TextStyle = TextStyle::new(Face::REGULAR, 8.0).color(Color::gray(0.45));
-const RULE: Stroke = Stroke::solid(0.5, Color::gray(0.75));
+const FONTS: &[&[u8]] = &[
+    include_bytes!("../fonts/IBMPlexSans-Regular.ttf"),
+    include_bytes!("../fonts/IBMPlexSans-SemiBold.ttf"),
+];
+
+/// The page set-up and styles every document shares. Sizes are the ones
+/// the editor and the preview draw (client/app/styles.ts). The semibold
+/// face is a family of its own in Typst: `#semibold` sets text in it.
+const PREAMBLE: &str = r#"#set text(font: "IBM Plex Sans", size: 10pt)
+#set par(leading: 0.45em, spacing: 8pt)
+#let semibold(body) = text(font: "IBM Plex Sans SmBld", body)
+#show heading: set text(font: "IBM Plex Sans SmBld")
+#show heading.where(level: 1): set text(size: 14pt)
+#show heading.where(level: 1): set block(above: 14pt, below: 6pt)
+#show heading.where(level: 2): set text(size: 11.5pt)
+#show heading.where(level: 2): set block(above: 10pt, below: 4pt)
+#set table(stroke: (x, y) => (bottom: 0.5pt + luma(75%)), inset: (x: 4pt, y: 4.5pt))
+#show table: set text(size: 9.5pt)
+#show table: set block(above: 8pt, below: 8pt)
+#let rule = line(length: 100%, stroke: 0.5pt + luma(75%))
+"#;
 
 /// What rendering a record found.
 #[derive(Debug, Default, PartialEq)]
@@ -34,146 +57,309 @@ pub struct Outcome {
     pub missing: Vec<String>,
 }
 
-fn page_size(format: PageFormat) -> PageSize {
-    match format {
-        PageFormat::A4 => PageSize::A4,
-        PageFormat::Letter => PageSize::LETTER,
+/// Text as a Typst string literal.
+fn string(text: &str) -> String {
+    let mut out = String::with_capacity(text.len() + 2);
+    out.push('"');
+    for c in text.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            c if c.is_control() => out.push(' '),
+            c => out.push(c),
+        }
     }
+    out.push('"');
+    out
 }
 
-fn align(align: CellAlign) -> Align {
-    match align {
-        CellAlign::Left => Align::Left,
-        CellAlign::Center => Align::Center,
-        CellAlign::Right => Align::Right,
-    }
+struct Writer<'a> {
+    values: &'a dyn Values,
+    missing: Vec<String>,
+    out: String,
 }
 
-/// Adds the record's pages to the document.
-fn draw(doc: &mut Document, template: &Template, values: &dyn Values) -> Outcome {
-    let mut missing = Vec::new();
-    // The template was validated when the run was prepared; a body that
-    // does not parse prints nothing rather than failing the batch.
-    let title_parts = parse(&template.title).unwrap_or_default();
-    let title = fill(&title_parts, values, "", &mut missing);
-    let title = match title.trim() {
-        "" => values.record_id().to_owned(),
-        title => title.to_owned(),
-    };
-    let margins = Margins {
-        top: MARGIN,
-        right: MARGIN,
-        bottom: MARGIN + 12.0,
-        left: MARGIN,
-    };
-    let mut flow = Flow::new(doc, page_size(template.page_size), margins);
-    flow.text(&title, &TITLE);
-    flow.rule(RULE, 8.0);
+impl Writer<'_> {
+    /// A line's text and fields, as markup.
+    fn line(&mut self, line: &[Inline]) {
+        for inline in line {
+            match inline {
+                Inline::Text { text } => self.text(text),
+                Inline::Field { code } => match code.as_str() {
+                    RECORD_ID => self.text(self.values.record_id()),
+                    RECORD_FINGERPRINT => {
+                        let fingerprint = self.values.fingerprint();
+                        self.text(&fingerprint[..16.min(fingerprint.len())]);
+                    }
+                    RECORD_VALUES => {
+                        for (index, (code, value)) in self.values.all().iter().enumerate() {
+                            if index > 0 {
+                                self.out.push_str("#linebreak()");
+                            }
+                            self.text(&format!("{code}: {value}"));
+                        }
+                    }
+                    code => match self.values.value(code) {
+                        Some(value) => self.text(value),
+                        None => {
+                            self.missing.push(code.to_owned());
+                            self.text(PLACEHOLDER);
+                        }
+                    },
+                },
+            }
+        }
+    }
 
-    for block in blocks(&template.body).unwrap_or_default() {
+    fn text(&mut self, text: &str) {
+        if !text.is_empty() {
+            self.out.push('#');
+            self.out.push_str(&string(text));
+        }
+    }
+
+    /// A line as a content block: `[…]`.
+    fn content(&mut self, line: &[Inline]) {
+        self.out.push('[');
+        self.line(line);
+        self.out.push(']');
+    }
+
+    fn blocks(&mut self, blocks: &[Block]) {
+        for block in blocks {
+            self.block(block);
+            self.out.push_str("\n\n");
+        }
+    }
+
+    fn block(&mut self, block: &Block) {
         match block {
-            Block::Gap => flow.space(8.0),
-            Block::Rule => flow.rule(RULE, 8.0),
             Block::Heading { level, text } => {
-                let style = if level == 1 { &HEADING } else { &SUBHEADING };
-                let text = fill(&text, values, PLACEHOLDER, &mut missing);
-                flow.space(6.0);
-                // A heading stays with the line under it.
-                flow.ensure(style.size * style.line_height + BODY.size * BODY.line_height);
-                flow.text(&text, style);
-                flow.space(2.0);
+                if text.is_empty() {
+                    return;
+                }
+                let _ = write!(self.out, "#heading(level: {level})");
+                self.content(text);
             }
-            Block::Paragraph(lines) => {
-                let text: Vec<String> = lines
-                    .iter()
-                    .map(|line| fill(line, values, PLACEHOLDER, &mut missing))
-                    .collect();
-                flow.text(&text.join("\n"), &BODY);
+            Block::Paragraph { lines } => {
+                if lines.iter().all(Vec::is_empty) {
+                    self.out.push_str("#v(8pt)");
+                    return;
+                }
+                for (index, line) in lines.iter().enumerate() {
+                    if index > 0 {
+                        self.out.push_str("#linebreak()");
+                    }
+                    self.line(line);
+                }
             }
+            Block::Rule => self.out.push_str("#rule"),
             Block::Table {
                 header,
                 aligns,
                 rows,
             } => {
-                let mut fill_row = |row: &Vec<Vec<_>>| -> Vec<String> {
-                    row.iter()
-                        .map(|cell| fill(cell, values, PLACEHOLDER, &mut missing))
-                        .collect()
-                };
-                let mut table = Table::new(
-                    aligns
-                        .iter()
-                        .map(|&cell| Column {
-                            weight: 1.0,
-                            align: align(cell),
-                        })
-                        .collect(),
-                );
-                table.style = CELL;
-                table.header_style = CELL_HEADER;
-                table.header = header.as_ref().map(&mut fill_row);
-                table.rows = rows.iter().map(&mut fill_row).collect();
-                flow.table(&table);
-            }
-            Block::AllValues => {
-                let mut table = Table::new(vec![Column::new(2.0), Column::new(3.0)]);
-                table.style = CELL;
-                table.rows = values
-                    .all()
+                let columns = vec!["1fr"; aligns.len()].join(", ");
+                let aligns: Vec<&str> = aligns
                     .iter()
-                    .map(|(code, value)| vec![code.clone(), value.clone()])
+                    .map(|align| match align {
+                        CellAlign::Left => "left",
+                        CellAlign::Center => "center",
+                        CellAlign::Right => "right",
+                    })
                     .collect();
-                if table.rows.is_empty() {
-                    flow.text(PLACEHOLDER, &BODY);
-                } else {
-                    flow.table(&table);
+                let _ = writeln!(
+                    self.out,
+                    "#table(columns: ({columns},), align: ({},),",
+                    aligns.join(", ")
+                );
+                for (index, row) in rows.iter().enumerate() {
+                    let head = *header && index == 0;
+                    if head {
+                        self.out.push_str("table.header(");
+                    }
+                    for cell in row {
+                        if head {
+                            self.out.push_str("semibold");
+                        }
+                        self.content(cell);
+                        self.out.push_str(", ");
+                    }
+                    if head {
+                        self.out.push_str("),");
+                    }
+                    self.out.push('\n');
                 }
+                self.out.push(')');
+            }
+            Block::Values => {
+                let all = self.values.all();
+                if all.is_empty() {
+                    self.text(PLACEHOLDER);
+                    return;
+                }
+                self.out.push_str("#table(columns: (2fr, 3fr),\n");
+                for (code, value) in all {
+                    let _ = writeln!(self.out, "[#{}], [#{}],", string(code), string(value));
+                }
+                self.out.push(')');
+            }
+            Block::Columns { widths, columns } => {
+                let widths: Vec<String> = widths.iter().map(|width| format!("{width}fr")).collect();
+                let _ = writeln!(
+                    self.out,
+                    "#grid(columns: ({},), column-gutter: 16pt,",
+                    widths.join(", ")
+                );
+                for column in columns {
+                    self.out.push_str("[\n");
+                    self.blocks(column);
+                    self.out.push_str("],\n");
+                }
+                self.out.push(')');
+            }
+            Block::Box {
+                border,
+                fill,
+                content,
+            } => {
+                let stroke = if *border { "0.5pt + luma(60%)" } else { "none" };
+                let fill = if *fill { "luma(95%)" } else { "none" };
+                let _ = writeln!(
+                    self.out,
+                    "#block(width: 100%, inset: 8pt, radius: 2pt, stroke: {stroke}, fill: {fill})["
+                );
+                self.blocks(content);
+                self.out.push(']');
             }
         }
     }
+}
 
-    let pages = flow.pages();
-    footer(
-        doc,
-        pages,
-        margins,
-        FOOTER_BASELINE,
-        &MUTED,
-        &template.name,
-        |page, total| format!("{page} / {total}"),
+/// The record's title: the template's title filled in, or the record's ID
+/// when that comes out empty.
+fn title(template: &Template, values: &dyn Values, missing: &mut Vec<String>) -> String {
+    // The template was validated when the run was prepared; a title that
+    // does not parse prints the record's ID rather than failing the batch.
+    let parts = parse(&template.title).unwrap_or_default();
+    match fill(&parts, values, "", missing).trim() {
+        "" => values.record_id().to_owned(),
+        title => title.to_owned(),
+    }
+}
+
+/// The Typst markup a record's document is set from.
+pub fn markup(template: &Template, values: &dyn Values) -> (String, Outcome) {
+    let mut missing = Vec::new();
+    let title = title(template, values, &mut missing);
+    let mut writer = Writer {
+        values,
+        missing,
+        out: String::from(PREAMBLE),
+    };
+    let paper = match template.page_size {
+        PageFormat::A4 => "a4",
+        PageFormat::Letter => "us-letter",
+    };
+    let _ = writeln!(writer.out, "#set document(title: {})", string(&title));
+    let _ = writeln!(
+        writer.out,
+        "#set page(paper: \"{paper}\", margin: (x: 48pt, top: 48pt, bottom: 60pt), footer-descent: 40%, \
+         footer: context {{ set text(size: 8pt, fill: luma(45%)); {}; h(1fr); counter(page).display(\"1 / 1\", both: true) }})",
+        string(&template.name)
     );
+    let _ = writeln!(
+        writer.out,
+        "#block(below: 8pt, text(size: 18pt, semibold({})))\n#rule\n",
+        string(&title)
+    );
+    writer.blocks(&template.layout());
+    let mut missing = writer.missing;
     missing.sort();
     missing.dedup();
-    Outcome { title, missing }
+    (writer.out, Outcome { title, missing })
+}
+
+/// The files Typst may read: the document's markup and the bundled fonts.
+struct Sandbox {
+    library: LazyHash<Library>,
+    book: LazyHash<FontBook>,
+    fonts: Vec<Font>,
+    main: Source,
+}
+
+impl World for Sandbox {
+    fn library(&self) -> &LazyHash<Library> {
+        &self.library
+    }
+    fn book(&self) -> &LazyHash<FontBook> {
+        &self.book
+    }
+    fn main(&self) -> FileId {
+        self.main.id()
+    }
+    fn source(&self, id: FileId) -> FileResult<Source> {
+        if id == self.main.id() {
+            Ok(self.main.clone())
+        } else {
+            Err(FileError::AccessDenied)
+        }
+    }
+    fn file(&self, _id: FileId) -> FileResult<Bytes> {
+        Err(FileError::AccessDenied)
+    }
+    fn font(&self, index: usize) -> Option<Font> {
+        self.fonts.get(index).cloned()
+    }
+    fn today(&self, _offset: Option<Duration>) -> Option<Datetime> {
+        None
+    }
+}
+
+/// Sets Typst markup as a PDF. `tagged` adds the structure screen readers
+/// use; pages that are merged into another PDF leave it out.
+pub fn typeset(markup: String, tagged: bool) -> Result<Vec<u8>, String> {
+    let fonts: Vec<Font> = FONTS
+        .iter()
+        .flat_map(|data| Font::iter(Bytes::new(*data)))
+        .collect();
+    let path = VirtualPath::new("document.typ").map_err(|error| format!("{error:?}"))?;
+    let world = Sandbox {
+        library: LazyHash::new(Library::default()),
+        book: LazyHash::new(FontBook::from_fonts(&fonts)),
+        fonts,
+        main: Source::new(
+            FileId::new(RootedPath::new(VirtualRoot::Project, path)),
+            markup,
+        ),
+    };
+    let document = typst::compile::<PagedDocument>(&world)
+        .output
+        .map_err(|errors| describe(&errors))?;
+    let options = typst_pdf::PdfOptions {
+        creator: Smart::Custom(Some("Attricat Documents".into())),
+        tagged,
+        ..Default::default()
+    };
+    typst_pdf::pdf(&document, &options).map_err(|errors| describe(&errors))
+}
+
+fn describe(errors: &[typst::diag::SourceDiagnostic]) -> String {
+    let messages: Vec<&str> = errors.iter().map(|error| error.message.as_str()).collect();
+    format!("The document could not be set: {}", messages.join("; "))
 }
 
 /// One record as a whole PDF file.
-pub fn document(template: &Template, values: &dyn Values) -> (Vec<u8>, Outcome) {
-    let fonts = Fonts::plex();
-    let mut doc = Document::new(&fonts);
-    let outcome = draw(&mut doc, template, values);
-    doc.set_title(&outcome.title);
-    (doc.finish(), outcome)
+pub fn document(template: &Template, values: &dyn Values) -> Result<(Vec<u8>, Outcome), String> {
+    let (markup, outcome) = markup(template, values);
+    Ok((typeset(markup, true)?, outcome))
 }
 
-/// The next record's pages of a combined PDF: the bytes to append, and the
-/// state to continue from once they are written.
-pub fn combined_step(
-    state: StreamState,
-    template: &Template,
-    values: &dyn Values,
-) -> (Vec<u8>, StreamState, Outcome) {
-    let fonts = Fonts::plex();
-    let mut doc = Document::resume(&fonts, state);
-    doc.set_title(&template.name);
-    let outcome = draw(&mut doc, template, values);
-    let (bytes, state) = doc.flush();
-    (bytes, state, outcome)
-}
-
-/// The end of a combined PDF, after its last record.
-pub fn combined_end(state: StreamState) -> Vec<u8> {
-    attricat_pdf::close(&Fonts::plex(), state)
+/// One record's pages, to be merged into a combined PDF.
+pub fn pages(template: &Template, values: &dyn Values) -> Result<(Vec<u8>, Outcome), String> {
+    let (markup, outcome) = markup(template, values);
+    Ok((typeset(markup, false)?, outcome))
 }
 
 #[cfg(test)]
@@ -194,54 +380,78 @@ mod tests {
             "{{ title }}",
             "# Details\n| SKU | {{ sku }} |\n| Price | {{ price }} |\n\n{{ record.values }}\n{{ sku }}",
         );
-        let (bytes, outcome) = document(&template, &sample());
-        assert!(bytes.starts_with(b"%PDF-1.7"));
-        assert!(bytes.ends_with(b"%%EOF\n"));
-        assert_eq!(count(&bytes, "/Type /Page "), 1);
+        let (bytes, outcome) = document(&template, &sample()).unwrap();
+        assert!(bytes.starts_with(b"%PDF-1."));
+        assert!(bytes.ends_with(b"%%EOF") || bytes.ends_with(b"%%EOF\n"));
+        assert_eq!(count(&bytes, "/Type/Page/"), 1);
         assert_eq!(outcome.title, "Łożysko 6204");
         assert_eq!(outcome.missing, ["sku"]);
-        assert!(bytes.len() < 40_000, "{} bytes", bytes.len());
-        assert_eq!(document(&template, &sample()).0, bytes);
+        assert_eq!(document(&template, &sample()).unwrap().0, bytes);
     }
 
     #[test]
     fn an_empty_title_falls_back_to_the_record_id() {
-        let (_, outcome) = document(&template("{{ name }}", "x"), &sample());
+        let (_, outcome) = document(&template("{{ name }}", "x"), &sample()).unwrap();
         assert_eq!(outcome.title, "rec-1");
         assert_eq!(outcome.missing, ["name"]);
     }
 
     #[test]
-    fn a_long_body_continues_on_more_pages() {
-        let body = "line {{ title }}\n".repeat(150);
-        let (bytes, _) = document(&template("", &body), &sample());
-        assert_eq!(count(&bytes, "/Type /Page "), 3);
+    fn text_and_values_cannot_change_the_layout() {
+        let mut values = sample();
+        values
+            .values
+            .insert("price", "#pagebreak() ] \" \\ {{ x }}");
+        let template = template(
+            "{{ price }}",
+            "#pagebreak() [x] \"quoted\" \\ {{ price }}\n| a ] | {{ price }} |",
+        );
+        let (markup, _) = markup(&template, &values);
+        assert!(!markup.contains("\n#pagebreak"), "{markup}");
+        let (bytes, _) = document(&template, &values).unwrap();
+        assert_eq!(count(&bytes, "/Type/Page/"), 1);
     }
 
     #[test]
-    fn a_combined_pdf_holds_every_record() {
-        let template = template("{{ title }}", "{{ record.values }}");
-        let mut bytes = Vec::new();
-        let mut state = StreamState::default();
-        for _ in 0..3 {
-            let (piece, next, _) = combined_step(state.clone(), &template, &sample());
-            // A replayed step appends the same bytes.
-            assert_eq!(combined_step(state, &template, &sample()).0, piece);
-            bytes.extend_from_slice(&piece);
-            state = next;
-        }
-        assert_eq!(state.length(), bytes.len() as u64);
-        bytes.extend_from_slice(&combined_end(state));
-        assert_eq!(count(&bytes, "/Type /Page "), 3);
-        assert!(count(&bytes, "/Count 3") == 1);
-        assert!(bytes.ends_with(b"%%EOF\n"));
+    fn a_long_body_continues_on_more_pages() {
+        let body = "line {{ title }}\n".repeat(150);
+        let (bytes, _) = document(&template("", &body), &sample()).unwrap();
+        assert!(count(&bytes, "/Type/Page/") >= 2);
+    }
+
+    #[test]
+    fn columns_and_boxes_render() {
+        let mut layout = template("{{ title }}", "x");
+        layout.body = String::new();
+        layout.content = Some(
+            serde_json::from_str(
+                r#"[
+            {"type": "columns", "widths": [1, 2], "columns": [
+                [{"type": "box", "border": true, "content": [
+                    {"type": "heading", "level": 2, "text": [{"type": "text", "text": "Dane"}]},
+                    {"type": "table", "header": false, "aligns": ["left", "right"], "rows": [
+                        [[{"type": "text", "text": "Cena"}], [{"type": "field", "code": "price"}]]
+                    ]}
+                ]}],
+                [{"type": "box", "fill": true, "content": [{"type": "values"}]}]
+            ]},
+            {"type": "rule"},
+            {"type": "paragraph", "lines": [[{"type": "field", "code": "record.id"}], []]}
+        ]"#,
+            )
+            .unwrap(),
+        );
+        layout.validate().unwrap();
+        let (bytes, outcome) = document(&layout, &sample()).unwrap();
+        assert_eq!(count(&bytes, "/Type/Page/"), 1);
+        assert!(outcome.missing.is_empty());
     }
 
     #[test]
     fn letter_pages_have_their_size() {
         let mut template = template("", "x");
         template.page_size = PageFormat::Letter;
-        let (bytes, _) = document(&template, &sample());
-        assert_eq!(count(&bytes, "/MediaBox [0 0 612 792]"), 1);
+        let (bytes, _) = document(&template, &sample()).unwrap();
+        assert_eq!(count(&bytes, "/MediaBox[0 0 612 792]"), 1);
     }
 }

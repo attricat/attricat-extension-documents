@@ -3,7 +3,15 @@ import { renderContribution } from '@attricat/extension/testing';
 import { GenerateDialog, poll } from './GenerateDialog';
 import type { Run } from './attricat';
 import { textsFor } from './i18n';
-import { deleteTemplate, keyOf, loadLibrary, saveTemplate, type Storage } from './library';
+import {
+  blueprintsWithTemplates,
+  deleteTemplate,
+  keyOf,
+  legacyKeyOf,
+  loadLibrary,
+  saveTemplate,
+  type Storage,
+} from './library';
 import manifest from '../manifest.json';
 import { builtins, codesOf, freshId, problemOf, type Template } from './templates';
 
@@ -37,10 +45,13 @@ const finished: Run = {
 };
 
 /* Storage as the host keeps it: values with revisions, and `set` and
- * `delete` refused when `expected_revision` is not the current one. */
-const fakeStorage = (initial: Template[] = []) => {
+ * `delete` refused when `expected_revision` is not the current one.
+ * `initial` templates are saved for blueprint `b`, the action's, and
+ * `legacy` ones without a blueprint. */
+const fakeStorage = (initial: Template[] = [], legacy: Template[] = []) => {
   const entries = new Map<string, { value: unknown; revision: number }>();
-  for (const template of initial) entries.set(keyOf(template.id), { value: template, revision: 1 });
+  for (const template of initial) entries.set(keyOf('b', template.id), { value: template, revision: 1 });
+  for (const template of legacy) entries.set(legacyKeyOf(template.id), { value: template, revision: 1 });
   const storage = {
     entries,
     get: async ({ key }: { key: string }) => entries.get(key) ?? null,
@@ -137,8 +148,9 @@ describe('generate dialog', () => {
 
   it('offers the built-in templates and no output choice for one record', async () => {
     const view = await renderContribution(GenerateDialog, {
-      context: actionContext(1),
-      broker: host([finished], []),
+      // Templates saved for another blueprint are not this record's.
+      context: { ...actionContext(1), blueprint_id: 'c' },
+      broker: host([finished]),
     });
     await view.settle();
     view.getByText('Generates a PDF document from this record.');
@@ -234,52 +246,68 @@ describe('generate dialog', () => {
 
 describe('template library', () => {
   const asStorage = (storage: ReturnType<typeof fakeStorage>) => storage as unknown as Storage;
+  const key = (id: string) => keyOf('b', id);
 
-  it('reads saved templates, or else the built-in ones', async () => {
-    const saved = await loadLibrary(asStorage(fakeStorage(own)));
+  it('reads a blueprint’s templates, or else the ones without a blueprint, or else the built-in ones', async () => {
+    const saved = await loadLibrary(asStorage(fakeStorage(own)), 'b');
     expect(saved.source).toBe('saved');
     expect(saved.entries.map((entry) => [entry.template.id, entry.revision])).toEqual([
       ['label', 1],
       ['offer', 1],
     ]);
-    const builtin = await loadLibrary(asStorage(fakeStorage()));
-    expect(builtin.source).toBe('builtin');
-    expect(builtin.entries.map((entry) => entry.template)).toEqual(builtins);
+    // Another blueprint's templates are not this one's.
+    const other = await loadLibrary(asStorage(fakeStorage(own)), 'c');
+    expect(other.source).toBe('builtin');
+    expect(other.entries.map((entry) => entry.template)).toEqual(builtins);
+    const legacy = await loadLibrary(asStorage(fakeStorage([], own)), 'c');
+    expect(legacy.source).toBe('legacy');
+    expect(legacy.entries.map((entry) => [entry.template.id, entry.revision])).toEqual([
+      ['label', undefined],
+      ['offer', undefined],
+    ]);
+    expect(await blueprintsWithTemplates(asStorage(fakeStorage(own, own)))).toEqual(['b']);
   });
 
-  it('keeps the templates that applied when the first one is saved', async () => {
+  it('keeps the templates that applied when a blueprint’s first one is saved', async () => {
     const storage = fakeStorage();
-    const library = await loadLibrary(asStorage(storage));
+    const library = await loadLibrary(asStorage(storage), 'b');
     const edited = { ...builtins[1], name: 'Karta' };
     await saveTemplate(asStorage(storage), library, builtins[1].id, edited);
-    expect(ids(storage)).toEqual(builtins.map((template) => keyOf(template.id)).sort());
-    expect(storage.entries.get(keyOf(edited.id))?.value).toEqual(edited);
+    expect(ids(storage)).toEqual(builtins.map((template) => key(template.id)).sort());
+    expect(storage.entries.get(key(edited.id))?.value).toEqual(edited);
+
+    // Templates without a blueprint are copied, and stay for other blueprints.
+    const older = fakeStorage([], own);
+    await saveTemplate(asStorage(older), await loadLibrary(asStorage(older), 'b'), 'offer', { ...own[0], name: 'New' });
+    expect(ids(older)).toEqual([legacyKeyOf('label'), legacyKeyOf('offer'), key('label'), key('offer')]);
+    expect((older.entries.get(key('offer'))?.value as Template).name).toBe('New');
+    expect((await loadLibrary(asStorage(older), 'c')).source).toBe('legacy');
   });
 
   it('saves a new template, renames one, and refuses to overwrite a newer edit', async () => {
     const storage = fakeStorage(own);
-    let library = await loadLibrary(asStorage(storage));
+    let library = await loadLibrary(asStorage(storage), 'b');
     const fresh = { id: 'sheet', name: 'Sheet', title: '', body: 'x', page_size: 'a4' as const };
     await saveTemplate(asStorage(storage), library, null, fresh);
-    library = await loadLibrary(asStorage(storage));
+    library = await loadLibrary(asStorage(storage), 'b');
     await saveTemplate(asStorage(storage), library, 'sheet', { ...fresh, id: 'renamed' });
-    expect(ids(storage)).toEqual(['template/label', 'template/offer', 'template/renamed']);
+    expect(ids(storage)).toEqual(['templates/b/label', 'templates/b/offer', 'templates/b/renamed']);
 
-    library = await loadLibrary(asStorage(storage));
+    library = await loadLibrary(asStorage(storage), 'b');
     // Someone else saves the offer after this library was read.
-    await storage.set({ key: keyOf('offer'), value: { ...own[0], name: 'Theirs' } });
+    await storage.set({ key: key('offer'), value: { ...own[0], name: 'Theirs' } });
     await expect(saveTemplate(asStorage(storage), library, 'offer', { ...own[0], name: 'Mine' })).rejects.toThrow();
-    expect((storage.entries.get(keyOf('offer'))?.value as Template).name).toBe('Theirs');
+    expect((storage.entries.get(key('offer'))?.value as Template).name).toBe('Theirs');
     await expect(deleteTemplate(asStorage(storage), library, 'offer')).rejects.toThrow();
   });
 
   it('deletes a saved template, and deleting one that applies saves the rest', async () => {
     const storage = fakeStorage(own);
-    await deleteTemplate(asStorage(storage), await loadLibrary(asStorage(storage)), 'label');
-    expect(ids(storage)).toEqual(['template/offer']);
+    await deleteTemplate(asStorage(storage), await loadLibrary(asStorage(storage), 'b'), 'label');
+    expect(ids(storage)).toEqual(['templates/b/offer']);
     const fresh = fakeStorage();
-    await deleteTemplate(asStorage(fresh), await loadLibrary(asStorage(fresh)), builtins[0].id);
-    expect(ids(fresh)).toEqual(builtins.slice(1).map((template) => keyOf(template.id)));
+    await deleteTemplate(asStorage(fresh), await loadLibrary(asStorage(fresh), 'b'), builtins[0].id);
+    expect(ids(fresh)).toEqual(builtins.slice(1).map((template) => key(template.id)));
   });
 });
 
@@ -295,11 +323,19 @@ describe('templates', () => {
     expect(problemOf({ ...template, body: '{{ price' })).toEqual({ kind: 'unclosed', where: 'body' });
     expect(problemOf({ ...template, title: '{{ Nope }}' })).toEqual({ kind: 'mark', where: 'title', name: 'Nope' });
     expect(problemOf({ ...template, title: '{{ record.values }}' })).toEqual({ kind: 'values_in_title' });
-    expect(problemOf({ ...template, body: '{{ a }} '.repeat(61) })).toEqual({ kind: 'too_many_marks' });
+    expect(problemOf({ ...template, body: '{{ a }} '.repeat(101) })).toEqual({ kind: 'too_many_marks' });
     expect(problemOf({ ...template, body: '|a'.repeat(9) })).toEqual({ kind: 'too_many_columns' });
     expect(problemOf({ ...template, attach_to: 'Data Sheet' })).toEqual({ kind: 'attach_to' });
     expect(problemOf({ ...template, attach_to: 'datasheet' })).toBeNull();
     expect(problemOf({ ...template, body: '{{ record.id }} {{ record.fingerprint }}\n{{ record.values }}' })).toBeNull();
+    // Content is checked as blocks: fields, how blocks nest, and size.
+    const content = (blocks: unknown) => problemOf({ ...template, body: undefined, content: blocks as Template['content'] });
+    expect(content([{ type: 'paragraph', lines: [[{ type: 'field', code: 'price' }]] }])).toBeNull();
+    expect(content([{ type: 'paragraph', lines: [[{ type: 'field', code: 'Bad Code' }]] }])).toEqual({ kind: 'mark', where: 'body', name: 'Bad Code' });
+    expect(content([{ type: 'paragraph', lines: [[]] }])).toEqual({ kind: 'body_length' });
+    expect(content([{ type: 'paragraph', lines: [[{ type: 'text', text: 'x'.repeat(8001) }]] }])).toEqual({ kind: 'text_length' });
+    expect(content([{ type: 'box', border: true, fill: false, content: [{ type: 'box', border: true, fill: false, content: [{ type: 'rule' }] }] }])).toEqual({ kind: 'layout' });
+    expect(content([{ type: 'columns', widths: [1, 5], columns: [[{ type: 'rule' }], []] }])).toEqual({ kind: 'layout' });
   });
 
   it('lists the codes a template reads and finds a free ID', () => {
@@ -329,7 +365,7 @@ describe('templates', () => {
     expect(manifest.artifacts.find((artifact) => artifact.id === 'app')).toMatchObject({ kind: 'client_frame' });
     expect(manifest.permissions).toContain('storage.extension');
     // The preview's record picker is host API 1.5's `attricat.records.pick`,
-    // the suggestions' blueprint picker 1.6's `attricat.blueprints.pick`.
+    // choosing a blueprint 1.6's `attricat.blueprints.pick`.
     expect(manifest.permissions).toContain('client.records.pick');
     expect(manifest.permissions).toContain('client.blueprints.pick');
     expect(manifest.attricat.host_api).toBe('>=1.6.0, <2.0.0');

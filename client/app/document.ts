@@ -1,24 +1,30 @@
-/* The editor's documents and their text. A template's body is saved as the
- * line-based text the server component renders (server/core/src/template.rs,
- * `blocks`): the editor shows that text as the page it prints, and saves
- * what it shows back as that text. The schema allows only what the text
- * can say, so what someone writes here is what a document prints.
+/* The editor's documents and the template content they hold. A template's
+ * content is a tree of blocks (../templates.ts, `Block`) that the server
+ * component sets with Typst (server/core/src/render.rs): the editor shows
+ * it as the page it prints, and saves what it shows back as blocks. The
+ * schema allows only what the blocks can say, so what someone writes here
+ * is what a document prints.
  *
- *   body text                   editor
- *   # Heading, ## Heading       heading, level 1 or 2
- *   lines without a blank       one paragraph, lines kept apart by breaks
- *   ---                         rule
- *   | a | b |, |---|---:|       table; a header row carries the alignment
- *   {{ record.values }} alone   all_values
- *   {{ code }}                  field, anywhere text goes
+ *   blocks                      editor
+ *   heading, level 1 or 2       heading
+ *   paragraph lines             one paragraph, lines kept apart by breaks
+ *   rule                        rule
+ *   table                       table; a header row carries the alignment
+ *   values                      all_values
+ *   columns                     columns of 2-3 column nodes, each with a width
+ *   box                         box, with a border and/or a background
+ *   field                       field, anywhere text goes
  *
- * Blank lines separate blocks. Text has no escapes, so a paragraph line
- * that would read as another block is reported (`lineProblems`), and a `|`
- * inside a cell is saved as `¦`. */
+ * Columns hold blocks and boxes; boxes hold blocks. So columns are never
+ * inside columns, nor boxes inside boxes, as the server requires.
+ *
+ * Templates saved by Documents 0.6.0 and earlier have a text body, which
+ * `parseBody` reads (as server/core/src/template.rs, `blocks`, does). */
 import { Fragment, Schema, Slice, type Node } from 'prosemirror-model';
 import { tableNodes } from 'prosemirror-tables';
+import { maximumSideBySide, maximumWidth, type Align, type Block, type Inline, type Line, type Template } from '../templates';
 
-export type Align = 'left' | 'center' | 'right';
+export type { Align };
 
 const markName = /^(?:[a-z0-9_-]{1,64}|record\.(?:id|fingerprint|values))$/;
 
@@ -26,6 +32,11 @@ export const recordValues = 'record.values';
 
 const alignOf = (value: string | null | undefined): Align =>
   value === 'center' || value === 'right' ? value : 'left';
+
+const widthOf = (value: unknown): number => {
+  const width = Number(value);
+  return Number.isInteger(width) ? Math.min(Math.max(width, 1), maximumWidth) : 1;
+};
 
 const field = {
   inline: true,
@@ -42,7 +53,7 @@ const text = { group: 'inline' };
 
 export const bodySchema = new Schema({
   nodes: {
-    doc: { content: 'block+' },
+    doc: { content: '(block | columns | box)+' },
     paragraph: {
       group: 'block',
       content: 'inline*',
@@ -73,6 +84,42 @@ export const bodySchema = new Schema({
       selectable: true,
       toDOM: () => ['div', { class: 'all-values', 'data-all-values': '' }, `{{ ${recordValues} }}`] as const,
       parseDOM: [{ tag: 'div[data-all-values]' }],
+    },
+    columns: {
+      content: `column{2,${maximumSideBySide}}`,
+      isolating: true,
+      toDOM: () => ['div', { class: 'layout-columns', 'data-columns': '' }, 0] as const,
+      parseDOM: [{ tag: 'div[data-columns]' }],
+    },
+    column: {
+      content: '(block | box)+',
+      attrs: { width: { default: 1 } },
+      isolating: true,
+      toDOM: (node: Node) =>
+        ['div', { class: 'layout-column', 'data-width': String(node.attrs.width), style: `flex-grow: ${node.attrs.width}` }, 0] as const,
+      parseDOM: [{ tag: 'div[data-width]', getAttrs: (dom: HTMLElement) => ({ width: widthOf(dom.dataset.width) }) }],
+    },
+    box: {
+      content: 'block+',
+      attrs: { border: { default: true }, fill: { default: false } },
+      isolating: true,
+      toDOM: (node: Node) =>
+        [
+          'div',
+          {
+            class: `layout-box${node.attrs.border ? ' layout-box-border' : ''}${node.attrs.fill ? ' layout-box-fill' : ''}`,
+            'data-box': '',
+            'data-border': String(node.attrs.border),
+            'data-fill': String(node.attrs.fill),
+          },
+          0,
+        ] as const,
+      parseDOM: [
+        {
+          tag: 'div[data-box]',
+          getAttrs: (dom: HTMLElement) => ({ border: dom.dataset.border !== 'false', fill: dom.dataset.fill === 'true' }),
+        },
+      ],
     },
     ...tableNodes({
       tableGroup: 'block',
@@ -178,7 +225,7 @@ const tableOf = (header: string[] | null, aligns: Align[], rows: string[][]): No
 
 const isRule = (line: string) => /^-{3,}$/.test(line);
 
-/* A body's text as an editor document. */
+/* A text body (Documents 0.6.0 and earlier) as an editor document. */
 export const parseBody = (body: string): Node => {
   const { paragraph, heading, rule, all_values, hard_break } = bodySchema.nodes;
   const blocks: Node[] = [];
@@ -233,87 +280,161 @@ export const parseBody = (body: string): Node => {
   return bodySchema.nodes.doc.create(null, blocks);
 };
 
-/* A line's text and fields as template text. */
-const lineText = (nodes: Node[], cell = false): string =>
-  nodes
-    .map((node) => {
-      if (node.type.name === 'field') return `{{ ${node.attrs.code} }}`;
-      const value = node.text ?? '';
-      return cell ? value.replace(/\|/g, '¦') : value;
-    })
-    .join('')
-    .trim();
-
 const childrenOf = (node: Node): Node[] => {
   const children: Node[] = [];
   node.forEach((child) => children.push(child));
   return children;
 };
 
+/* ------------------------------------------------- editor and blocks -- */
+
+/* Text and fields as a line: adjacent text joined, nothing empty. */
+const lineOf = (nodes: Node[]): Line => {
+  const line: Line = [];
+  for (const node of nodes) {
+    if (node.type.name === 'field') line.push({ type: 'field', code: node.attrs.code });
+    else if (node.isText && node.text) {
+      const last = line[line.length - 1];
+      if (last?.type === 'text') last.text += node.text;
+      else line.push({ type: 'text', text: node.text });
+    }
+  }
+  return line;
+};
+
 /* A paragraph's lines: its content split at breaks. */
-const paragraphLines = (paragraph: Node): string[] => {
+const paragraphLines = (paragraph: Node): Line[] => {
   const lines: Node[][] = [[]];
   paragraph.forEach((child) => {
     if (child.type.name === 'hard_break') lines.push([]);
     else lines[lines.length - 1].push(child);
   });
-  return lines.map((line) => lineText(line));
+  return lines.map(lineOf);
 };
 
-const separatorText: Record<Align, string> = { left: '---', center: ':---:', right: '---:' };
+const isEmptyParagraph = (block: Block) => block.type === 'paragraph' && block.lines.every((line) => line.length === 0);
 
-const tableText = (table: Node): string => {
-  const rows = childrenOf(table);
-  const hasHeader = rows.length > 0 && childrenOf(rows[0]).every((cell) => cell.type.name === 'table_header');
-  const rowText = (row: Node) => `| ${childrenOf(row).map((cell) => lineText(childrenOf(cell), true)).join(' | ')} |`;
-  const lines = rows.map(rowText);
-  if (hasHeader) {
-    const separator = childrenOf(rows[0]).map((cell) => separatorText[alignOf(cell.attrs.align)]);
-    lines.splice(1, 0, `|${separator.join('|')}|`);
+/* The blocks a container holds. Empty paragraphs at its end are where the
+ * cursor waits for more, not gaps, so they are left out. */
+const blocksIn = (container: Node): Block[] => {
+  const blocks = childrenOf(container).map(blockOf);
+  while (blocks.length > 0 && isEmptyParagraph(blocks[blocks.length - 1])) blocks.pop();
+  return blocks;
+};
+
+const blockOf = (node: Node): Block => {
+  switch (node.type.name) {
+    case 'heading':
+      return { type: 'heading', level: node.attrs.level === 2 ? 2 : 1, text: lineOf(childrenOf(node)) };
+    case 'rule':
+      return { type: 'rule' };
+    case 'all_values':
+      return { type: 'values' };
+    case 'table': {
+      const rows = childrenOf(node);
+      const header = rows.length > 0 && childrenOf(rows[0]).every((cell) => cell.type.name === 'table_header');
+      const first = rows.length > 0 ? childrenOf(rows[0]) : [];
+      return {
+        type: 'table',
+        header,
+        aligns: first.map((cell) => (header ? alignOf(cell.attrs.align) : 'left')),
+        rows: rows.map((row) => childrenOf(row).map((cell) => lineOf(childrenOf(cell)))),
+      };
+    }
+    case 'columns': {
+      const columns = childrenOf(node);
+      return { type: 'columns', widths: columns.map((column) => widthOf(column.attrs.width)), columns: columns.map(blocksIn) };
+    }
+    case 'box':
+      return { type: 'box', border: node.attrs.border === true, fill: node.attrs.fill === true, content: blocksIn(node) };
+    default:
+      return { type: 'paragraph', lines: paragraphLines(node) };
   }
-  return lines.join('\n');
 };
 
-/* An editor document as a body's text. */
-export const serializeBody = (doc: Node): string =>
-  childrenOf(doc)
-    .map((block) => {
-      switch (block.type.name) {
-        case 'heading': {
-          const content = lineText(childrenOf(block));
-          return content ? `${block.attrs.level === 2 ? '##' : '#'} ${content}` : '';
-        }
-        case 'rule':
-          return '---';
-        case 'all_values':
-          return `{{ ${recordValues} }}`;
-        case 'table':
-          return tableText(block);
-        default: {
-          const lines = paragraphLines(block);
-          // Blank lines inside a paragraph would split it, and blank lines
-          // at its ends only add space that collapses into the gap.
-          while (lines.length > 0 && lines[0] === '') lines.shift();
-          while (lines.length > 0 && lines[lines.length - 1] === '') lines.pop();
-          return lines.join('\n');
-        }
-      }
-    })
-    .filter((text) => text !== '')
-    .join('\n\n');
+/* An editor document as a template's content. */
+export const toBlocks = (doc: Node): Block[] => blocksIn(doc);
+
+const inlinesOf = (line: Line): Node[] =>
+  line.flatMap((inline: Inline) =>
+    inline.type === 'field'
+      ? [bodySchema.nodes.field.create({ code: inline.code })]
+      : inline.text
+        ? [bodySchema.text(inline.text)]
+        : [],
+  );
+
+/* Blocks as a container's children; an empty container gets a paragraph. */
+const nodesOf = (blocks: Block[]): Node[] => {
+  const nodes = blocks.map(nodeOf);
+  return nodes.length > 0 ? nodes : [bodySchema.nodes.paragraph.create()];
+};
+
+const nodeOf = (block: Block): Node => {
+  const { paragraph, heading, rule, all_values, table, table_row, table_cell, table_header, columns, column, box, hard_break } =
+    bodySchema.nodes;
+  switch (block.type) {
+    case 'heading':
+      return heading.create({ level: block.level }, inlinesOf(block.text));
+    case 'rule':
+      return rule.create();
+    case 'values':
+      return all_values.create();
+    case 'table':
+      return table.create(
+        null,
+        block.rows.map((row, rowIndex) =>
+          table_row.create(
+            null,
+            row.map((cell, column) =>
+              (block.header && rowIndex === 0 ? table_header : table_cell).create(
+                { align: block.header ? (block.aligns[column] ?? 'left') : 'left' },
+                inlinesOf(cell),
+              ),
+            ),
+          ),
+        ),
+      );
+    case 'columns':
+      return columns.create(
+        null,
+        block.columns.map((blocks, index) => column.create({ width: widthOf(block.widths[index]) }, nodesOf(blocks))),
+      );
+    case 'box':
+      return box.create({ border: block.border, fill: block.fill }, nodesOf(block.content));
+    default:
+      return paragraph.create(
+        null,
+        block.lines.flatMap((line, index) => (index > 0 ? [hard_break.create(), ...inlinesOf(line)] : inlinesOf(line))),
+      );
+  }
+};
+
+/* A template's content as an editor document. Anything below a container
+ * that cannot be typed after (a table, columns, a box) gets a paragraph. */
+export const fromBlocks = (blocks: Block[]): Node => {
+  const nodes = nodesOf(blocks);
+  if (!nodes[nodes.length - 1].isTextblock) nodes.push(bodySchema.nodes.paragraph.create());
+  return bodySchema.nodes.doc.create(null, nodes);
+};
+
+/* A template's content: its blocks, or its text body read as blocks. */
+export const contentOf = (template: Template): Block[] => template.content ?? toBlocks(parseBody(template.body ?? ''));
+
+/* --------------------------------------------------------------- title -- */
+
+/* A line's text and fields as template text. */
+const lineText = (nodes: Node[]): string =>
+  nodes
+    .map((node) => (node.type.name === 'field' ? `{{ ${node.attrs.code} }}` : (node.text ?? '')))
+    .join('')
+    .trim();
 
 /* A title's text as an editor document. */
 export const parseTitle = (title: string): Node =>
   titleSchema.nodes.doc.create(null, inlineNodes(titleSchema, title.replace(/\s*\n\s*/g, ' ')));
 
 export const serializeTitle = (doc: Node): string => lineText(childrenOf(doc));
-
-/* Paragraph lines the server would read as another kind of block. */
-export const lineProblems = (doc: Node): string[] =>
-  childrenOf(doc)
-    .filter((block) => block.type.name === 'paragraph')
-    .flatMap(paragraphLines)
-    .filter((line) => line.startsWith('# ') || line.startsWith('## ') || line.startsWith('|') || isRule(line));
 
 /* Pasted text: its `{{ code }}` marks become fields. */
 export const withFields = (schema: Schema, slice: Slice): Slice => {

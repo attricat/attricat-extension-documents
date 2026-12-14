@@ -30,14 +30,14 @@ export const GenerateDialog = () => {
   const { texts, locale, formatLocale } = useTexts();
   const count = context.record_ids?.length ?? 0;
 
-  // The templates the Templates application saved, or the ones that apply
-  // until it has saved any.
+  // The templates of the records' blueprint, or the ones that apply until
+  // it has any.
   const [templates, setTemplates] = useState<Template[] | null>(null);
   const [loadFailed, setLoadFailed] = useState(false);
   const [templateId, setTemplateId] = useState<string | null>(null);
   useEffect(() => {
     let current = true;
-    loadLibrary(attricat.storage).then(
+    loadLibrary(attricat.storage, context.blueprint_id).then(
       (library) => {
         if (!current) return;
         const loaded = library.entries.map((entry) => entry.template);

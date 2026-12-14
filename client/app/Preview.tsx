@@ -1,10 +1,11 @@
-/* The page a template prints for one record: the editor's document with
+/* The page a template prints for one record: the template's blocks with
  * each field replaced by the record's value, as server/core/src/render.rs
- * fills it. A field without a value prints `-` in the body and nothing in
+ * fills them. A field without a value prints `-` in the body and nothing in
  * the title; a title that comes out empty prints the record's ID. */
 import type { Node } from 'prosemirror-model';
 import type { JSX } from 'preact';
-import { parseBody, parseTitle } from './document';
+import type { Block, Line } from '../templates';
+import { parseTitle } from './document';
 import type { Sample } from './sample';
 
 const placeholder = '-';
@@ -28,15 +29,25 @@ const fieldText = (code: string, fill: Fill): string | null => {
   return fill.sample.values.get(code) ?? null;
 };
 
-const inline = (nodes: Node[], fill: Fill, empty: string): JSX.Element[] =>
-  nodes.map((node, index) => {
-    if (node.type.name === 'hard_break') return <br key={index} />;
-    if (node.type.name !== 'field') return <span key={index}>{node.text}</span>;
-    const code = node.attrs.code as string;
+const line = (parts: Line, fill: Fill): JSX.Element[] =>
+  parts.map((part, index) => {
+    if (part.type === 'text') return <span key={index}>{part.text}</span>;
+    const code = part.code;
     if (code === 'record.fingerprint')
       return (
         <span class="preview-stand-in" key={index}>
           {fill.fingerprint}
+        </span>
+      );
+    if (code === 'record.values')
+      return (
+        <span key={index}>
+          {[...fill.sample.values].map(([name, value], row) => (
+            <span key={name}>
+              {row > 0 && <br />}
+              {name}: {value}
+            </span>
+          ))}
         </span>
       );
     const text = fieldText(code, fill);
@@ -44,24 +55,26 @@ const inline = (nodes: Node[], fill: Fill, empty: string): JSX.Element[] =>
       fill.missing.add(code);
       return (
         <span class="preview-missing" key={index} title={`{{ ${code} }}`}>
-          {empty}
+          {placeholder}
         </span>
       );
     }
     return <span key={index}>{text}</span>;
   });
 
-const block = (node: Node, index: number, fill: Fill, allValuesEmpty: string): JSX.Element | null => {
-  switch (node.type.name) {
+const blocks = (list: Block[], fill: Fill): (JSX.Element | null)[] => list.map((item, index) => block(item, index, fill));
+
+const block = (item: Block, index: number, fill: Fill): JSX.Element | null => {
+  switch (item.type) {
     case 'heading': {
-      const Tag = node.attrs.level === 2 ? 'h3' : 'h2';
-      return <Tag key={index}>{inline(children(node), fill, placeholder)}</Tag>;
+      const Tag = item.level === 2 ? 'h3' : 'h2';
+      return item.text.length > 0 ? <Tag key={index}>{line(item.text, fill)}</Tag> : null;
     }
     case 'rule':
       return <hr key={index} />;
-    case 'all_values': {
+    case 'values': {
       const rows = [...fill.sample.values];
-      if (rows.length === 0) return <p key={index}>{allValuesEmpty}</p>;
+      if (rows.length === 0) return <p key={index}>{placeholder}</p>;
       return (
         <table class="preview-all-values" key={index}>
           <colgroup>
@@ -83,13 +96,13 @@ const block = (node: Node, index: number, fill: Fill, allValuesEmpty: string): J
       return (
         <table key={index}>
           <tbody>
-            {children(node).map((row, rowIndex) => (
+            {item.rows.map((row, rowIndex) => (
               <tr key={rowIndex}>
-                {children(row).map((cell, cellIndex) => {
-                  const Cell = cell.type.name === 'table_header' ? 'th' : 'td';
+                {row.map((cell, cellIndex) => {
+                  const Cell = item.header && rowIndex === 0 ? 'th' : 'td';
                   return (
-                    <Cell key={cellIndex} style={{ textAlign: cell.attrs.align }}>
-                      {inline(children(cell), fill, placeholder)}
+                    <Cell key={cellIndex} style={{ textAlign: item.aligns[cellIndex] ?? 'left' }}>
+                      {line(cell, fill)}
                     </Cell>
                   );
                 })}
@@ -98,14 +111,43 @@ const block = (node: Node, index: number, fill: Fill, allValuesEmpty: string): J
           </tbody>
         </table>
       );
+    case 'columns':
+      return (
+        <div class="layout-columns" key={index}>
+          {item.columns.map((column, columnIndex) => (
+            <div class="layout-column" key={columnIndex} style={{ flexGrow: item.widths[columnIndex] ?? 1 }}>
+              {blocks(column, fill)}
+            </div>
+          ))}
+        </div>
+      );
+    case 'box':
+      return (
+        <div
+          class={`layout-box${item.border ? ' layout-box-border' : ''}${item.fill ? ' layout-box-fill' : ''}`}
+          key={index}
+        >
+          {blocks(item.content, fill)}
+        </div>
+      );
     default:
-      return node.content.size > 0 ? <p key={index}>{inline(children(node), fill, placeholder)}</p> : null;
+      if (item.lines.every((parts) => parts.length === 0)) return <div class="preview-gap" key={index} />;
+      return (
+        <p key={index}>
+          {item.lines.map((parts, lineIndex) => (
+            <span key={lineIndex}>
+              {lineIndex > 0 && <br />}
+              {line(parts, fill)}
+            </span>
+          ))}
+        </p>
+      );
   }
 };
 
 type Props = {
   title: string;
-  body: string;
+  content: Block[];
   sample: Sample;
   pageSize: string;
   fingerprint: string;
@@ -114,7 +156,7 @@ type Props = {
   missingNote: (codes: string) => string;
 };
 
-export const Preview = ({ title, body, sample, pageSize, fingerprint, label, missingNote }: Props) => {
+export const Preview = ({ title, content, sample, pageSize, fingerprint, label, missingNote }: Props) => {
   const fill: Fill = { sample, fingerprint, missing: new Set() };
   const titleNodes = children(parseTitle(title));
   const titleText = titleNodes
@@ -127,14 +169,14 @@ export const Preview = ({ title, body, sample, pageSize, fingerprint, label, mis
     )
     .join('')
     .trim();
-  const blocks = children(parseBody(body)).map((node, index) => block(node, index, fill, placeholder));
+  const body = blocks(content, fill);
   const missing = [...fill.missing].sort();
   return (
     <>
       <div aria-label={label} class={`page page-${pageSize} preview`} role="document">
         <div class="editor editor-title">{titleText || sample.id}</div>
         <hr class="page-title-rule" />
-        <div class="editor editor-body">{blocks}</div>
+        <div class="editor editor-body">{body}</div>
       </div>
       {missing.length > 0 && <p class="below-page muted small">{missingNote(missing.join(', '))}</p>}
     </>

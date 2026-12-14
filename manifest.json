@@ -1,7 +1,7 @@
 {
   "manifest_version": 1,
   "name": "Documents",
-  "version": "0.5.0",
+  "version": "0.7.1",
   "description": "PDF documents from records: datasheets, summaries and lists generated from templates, one per record, as a ZIP archive or as one combined PDF.",
   "icons": {
     "48": "assets/icon-48.svg"
