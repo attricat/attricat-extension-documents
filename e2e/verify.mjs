@@ -117,13 +117,13 @@ attributes:
   - code: datasheet
     value_type: file
 `;
-const defaultContext = (await api('GET', '/contexts')).find((item) => item.code === 'default');
+const defaultContext = (await api('GET', '/contexts')).items.find((item) => item.code === 'default');
 const created = await api('POST', '/blueprints', { definition });
 const blueprint = created.blueprint ?? created;
 await api('POST', `/blueprints/${blueprint.id}/versions/${blueprint.version}/publish`);
 const scalar = (code, value) => ({ kind: 'scalar', attribute_code: code, value, context_id: defaultContext.id });
 const record = (
-  await api('POST', '/v1/records', {
+  await api('POST', '/records', {
     blueprint: { code: blueprintCode, version: blueprint.version },
     values: [scalar('title', `Łożysko ${suffix}`), scalar('price', 12345.5)],
   })
@@ -208,7 +208,7 @@ try {
   });
 
   await step('the run tagged the record and its file is a PDF', async () => {
-    const saved = await api('GET', `/records/${record}`);
+    const { record: saved } = await api('GET', `/records/${record}`);
     if (!saved.system_tags?.includes(`${EXTENSION}:document-generated`)) throw new Error(JSON.stringify(saved.system_tags));
     const last = saved.system_metadata?.[EXTENSION]?.last_document;
     if (last?.template !== template.id || last?.output !== 'individual') throw new Error(JSON.stringify(last));

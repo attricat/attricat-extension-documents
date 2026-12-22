@@ -6,7 +6,7 @@
  * `numberText` in step with `scalar_text` (server/component/src/operation.rs)
  * and server/core/src/format.rs. */
 
-/* What the preview needs from `GET /api/v1/records/<id>`. */
+/* What the preview needs from `GET /api/records/<id>`. */
 export type RecordRead = {
   record: { id: string };
   blueprint?: { blueprint?: { name?: string; code?: string } };
@@ -108,4 +108,4 @@ const uuid = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i;
 /* The record ID in what someone pasted: an ID or a link to a record. */
 export const recordIdIn = (text: string): string | null => text.match(uuid)?.[0].toLowerCase() ?? null;
 
-export const recordPath = (id: string) => `/api/v1/records/${id}`;
+export const recordPath = (id: string) => `/api/records/${id}`;
